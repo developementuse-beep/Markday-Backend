@@ -15,10 +15,15 @@ async function getProfileByEmpId(empId) {
     console.log("EMPLOYEE:", employee);
     if (!employee) return null;
 
-    let profile = await Profile.findOne({ user: employee._id });
-    if (!profile) profile = await Profile.findOne({ users: employee._id });
-    if (!profile) profile = await Profile.findOne({ empId: empId });
-    if (!profile) profile = await Profile.findOne({ user: empId });
+    // 🟢 FIX: Aapke schema ke hisaab se sahi query (ObjectId pehle, fir String)
+    let profile = await Profile.findOne({ users: employee._id });
+    if (!profile) {
+      profile = await Profile.findOne({ user: empId });
+    }
+    if (!profile) {
+      profile = await Profile.findOne({ user: employee._id });
+    }
+    
     return profile;
   } catch (error) {
     console.error("Profile fetch error:", error);
@@ -225,10 +230,13 @@ router.post("/create-aproll/:empId", async (req, res) => {
     const empId = req.params.empId;
 
     const employee = await Employee.findOne({ empId });
-    if (!employee) return res.status(404).json({ message: "Employee not found" });
+    // 404 ki jagah 400 kiya hai taaki frontend asli error dikhaye
+    if (!employee) return res.status(400).json({ message: "Employee not found" });
 
     const profile = await getProfileByEmpId(empId);
-    if (!profile) return res.status(404).json({ message: "Profile not found" });
+    
+    // 🟢 FIX: Yahan se "if (!profile) return res.status(404)" hata diya gaya hai.
+    // Ab profile na hone par bhi error nahi aayega.
 
     let {
       month,
@@ -251,11 +259,10 @@ router.post("/create-aproll/:empId", async (req, res) => {
     monthNumber = Number(monthNumber);
     const prefix = `${year}-${String(monthNumber).padStart(2, "0")}`;
 
-    // 🟢 FIX: Salary form se lega, nahi toh profile se
-    const salary = Number(bodySalary || profile.slry || 0);
+    // 🟢 FIX: Salary form se lega (aapki 30000), nahi toh profile se
+    const salary = Number(bodySalary || profile?.slry || 0);
     const daysInMonth = new Date(year, monthNumber, 0).getDate();
 
-    // 🟢 FIX: Form se aayi values ko priority de rahe hain
     let finalPresentDays = Number(presentDays || 0);
     let finalAbsentDays = Number(absentDays || 0);
     let finalLeaveDays = Number(leaveDays || 0);
@@ -303,6 +310,7 @@ router.post("/create-aproll/:empId", async (req, res) => {
     const payableDays = finalPresentDays + finalLeaveDays + sundayDays + holidayDays;
     const totalOfficeDays = daysInMonth - sundayDays - holidayDays;
 
+    // BANK DETAILS (Safe Check)
     const bankName = profile?.userAccount?.bank_name || "";
     const accountNumber = profile?.userAccount?.account_number || "";
     const ifscCode = profile?.userAccount?.Ifsc_code || "";
@@ -346,6 +354,7 @@ router.post("/create-aproll/:empId", async (req, res) => {
     });
 
   } catch (error) {
+    console.error("Create Payroll Error:", error);
     return res.status(500).json({
       message: "Failed to create payroll",
       error: error.message,
