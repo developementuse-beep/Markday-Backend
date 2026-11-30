@@ -5,26 +5,38 @@ require("dotenv").config();
 
 const router = express.Router();
 
-// Firebase Initialization
-if (!admin.apps.length) {
-  try {
-    const serviceAccountRaw = JSON.parse(process.env.SERVICE_ACCOUNT_KEY);
-    serviceAccountRaw.private_key = serviceAccountRaw.private_key.replace(/\\n/g, '\n');
+let db = null;
 
-    admin.initializeApp({
-      credential: admin.credential.cert(serviceAccountRaw)
-    });
-  } catch (err) {
-    console.error("Firebase Admin Initialization Error:", err.message);
+// 🟢 FIREBASE INITIALIZATION FIX
+try {
+  if (!admin.apps.length) {
+    if (!process.env.SERVICE_ACCOUNT_KEY) {
+      console.error("❌ SERVICE_ACCOUNT_KEY is missing in .env or Render variables!");
+    } else {
+      const serviceAccountRaw = JSON.parse(process.env.SERVICE_ACCOUNT_KEY);
+      // Newlines fix kar rahe hain jo Render par gायब ho jati hain
+      serviceAccountRaw.private_key = serviceAccountRaw.private_key.replace(/\\n/g, '\n');
+
+      admin.initializeApp({
+        credential: admin.credential.cert(serviceAccountRaw)
+      });
+      console.log("✅ Firebase Admin Initialized");
+    }
   }
+  
+  if (admin.apps.length > 0) {
+    db = admin.firestore();
+  }
+} catch (err) {
+  console.error("❌ Firebase Initialization Error:", err.message);
 }
 
-const db = admin.firestore();
 const OPENCAGE_KEY = process.env.OPENCAGE_API_KEY;
 
-// OpenCage API se Address nikalne ka function
 async function getAddress(latitude, longitude) {
   try {
+    if (!OPENCAGE_KEY) return `${latitude},${longitude}`;
+    
     const response = await axios.get(
       `https://api.opencagedata.com/geocode/v1/json?q=${latitude},${longitude}&key=${OPENCAGE_KEY}`
     );
@@ -41,10 +53,11 @@ async function getAddress(latitude, longitude) {
 
 // =====================================================
 // 1. UPDATE LOCATION API
-// URL: POST /api/track-location/update
 // =====================================================
 router.post("/update", async (req, res) => {
   try {
+    if (!db) return res.status(500).json({ error: "Firebase not initialized" });
+
     const { empId, latitude, longitude } = req.body;
 
     if (!empId || !latitude || !longitude) {
@@ -63,15 +76,11 @@ router.post("/update", async (req, res) => {
 
     const dateKey = new Date().toISOString().split("T")[0];
 
-    // Latest location update karein
     await docRef.set(
-      {
-        latest: locationEntry,
-      },
+      { latest: locationEntry },
       { merge: true }
     );
 
-    // History maintain karein
     const docSnap = await docRef.get();
     const existingData = docSnap.data() || {}; 
     const history = existingData.history || {};
@@ -86,16 +95,17 @@ router.post("/update", async (req, res) => {
     return res.json({ message: "Location updated successfully", locationEntry });
   } catch (err) {
     console.error("Error updating location:", err);
-    return res.status(500).json({ error: "Failed to update location" });
+    return res.status(500).json({ error: "Failed to update location", details: err.message });
   }
 });
 
 // =====================================================
-// 2. GET ALL EMPLOYEES LOCATION API
-// URL: GET /api/track-location
+// 2. GET ALL EMPLOYEES LOCATION
 // =====================================================
 router.get("/", async (req, res) => {
   try {
+    if (!db) return res.status(500).json({ message: "Firebase not initialized" });
+
     const snapshot = await db.collection("locations").get();
     const locations = [];
     snapshot.forEach(doc => {
@@ -104,16 +114,17 @@ router.get("/", async (req, res) => {
     res.json({ locations });
   } catch (err) {
     console.error("Fetch locations error:", err.stack || err);
-    res.status(500).json({ message: "Error fetching locations" });
+    res.status(500).json({ message: "Error fetching locations", details: err.message });
   }
 });
 
 // =====================================================
-// 3. GET SPECIFIC EMPLOYEE LOCATION API
-// URL: GET /api/track-location/:empId
+// 3. GET SPECIFIC EMPLOYEE LOCATION
 // =====================================================
 router.get("/:empId", async (req, res) => {
   try {
+    if (!db) return res.status(500).json({ message: "Firebase DB is not initialized. Check server logs." });
+
     const { empId } = req.params;
     const doc = await db.collection("locations").doc(empId).get();
 
@@ -128,8 +139,12 @@ router.get("/:empId", async (req, res) => {
       history: data.history || {}
     });
   } catch (err) {
+    // 🟢 AB YAHAN ASLI ERROR DIKHEGA
     console.error("Fetch employee location error:", err.stack || err);
-    res.status(500).json({ message: "Error fetching employee location" });
+    res.status(500).json({ 
+      message: "Error fetching employee location", 
+      realError: err.message // Isse aapko pata chalega ki Firebase me kya issue hai
+    });
   }
 });
 
