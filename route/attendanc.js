@@ -9,16 +9,7 @@ const User = require("../model/user");
 
 require('dotenv').config();
 
-// IMPORTANT SECURITY:
-// Mount routes behind verified authentication and authorization.
-// Attendance currently has no companyId.
-// Restrict global reads and maintenance routes to authorized operators.
-// Verify employee identity before allowing attendance marking.
 
-
-// ==========================================
-// CONVERT TIME INTO 24 HOUR FORMAT
-// ==========================================
 
 function convertTo24Hour(timeStr) {
 
@@ -51,9 +42,7 @@ function convertTo24Hour(timeStr) {
 }
 
 
-// ==========================================
-// GET ADDRESS FROM COORDINATES
-// ==========================================
+
 
 async function getAddressFromCoords(coords) {
 
@@ -91,45 +80,30 @@ async function getAddressFromCoords(coords) {
             "LocationIQ Geocoding Error:",
             error.response?.data || error.message
         );
-
-        // LocationIQ fail hone par coordinates return honge.
-        // Attendance phir bhi mark ho jayegi.
-
         return coords;
     }
 }
 
 
-// ==========================================
-// UPDATED ATTENDANCE STATUS LOGIC
-// ==========================================
-
 function determineStatus(inTime, outTime) {
 
     const time = convertTo24Hour(inTime);
 
-    // No check-in = Absent
-
+    
     if (!time) {
         return "absent";
     }
 
-    // Check-in after 12 PM = Half Day
-
+   
     if (time > "12:00:00") {
         return "halfday";
     }
 
-    // Check-in before or at 12 PM = Present
-    // Check-out is not mandatory
 
     return "present";
 }
 
 
-// ==========================================
-// PRESERVE EXISTING LEAVE STATUS
-// ==========================================
 
 function effectiveStatus(att) {
 
@@ -144,9 +118,7 @@ function effectiveStatus(att) {
 }
 
 
-// ==========================================
-// DATE FORMAT VALIDATION
-// ==========================================
+
 
 function parseAttendanceDate(value) {
 
@@ -156,7 +128,7 @@ function parseAttendanceDate(value) {
 
     let y, m, d;
 
-    // YYYY-MM-DD format
+   
 
     if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
 
@@ -164,7 +136,6 @@ function parseAttendanceDate(value) {
 
     }
 
-    // MM/DD/YYYY format
 
     else if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(value)) {
 
@@ -192,9 +163,7 @@ function parseAttendanceDate(value) {
 }
 
 
-// ==========================================
-// CONVERT DATE TO EXISTING DATABASE FORMAT
-// ==========================================
+
 
 function dateKey(date) {
 
@@ -203,9 +172,6 @@ function dateKey(date) {
 }
 
 
-// ==========================================
-// GET CURRENT INDIA DATE
-// ==========================================
 
 function todayIST() {
 
@@ -219,9 +185,7 @@ function todayIST() {
 }
 
 
-// ==========================================
-// UPDATE MONTHLY ATTENDANCE SUMMARY
-// ==========================================
+
 
 async function updateMonthlySummary(empId, dateStr) {
 
@@ -249,7 +213,6 @@ async function updateMonthlySummary(empId, dateStr) {
 
     const dates = [];
 
-    // Exclude future dates
 
     for (
         let d = new Date(start);
@@ -261,7 +224,6 @@ async function updateMonthlySummary(empId, dateStr) {
 
     }
 
-    // Fetch existing employee attendance
 
     const records = await Attendance.find({
         empId,
@@ -272,7 +234,7 @@ async function updateMonthlySummary(empId, dateStr) {
 
     const byDate = new Map();
 
-    // One attendance status per employee per date
+    
 
     for (const record of records) {
 
@@ -283,7 +245,7 @@ async function updateMonthlySummary(empId, dateStr) {
 
     }
 
-    // Fetch holidays
+
 
     const holidays = await Holiday.find({
 
@@ -315,7 +277,6 @@ async function updateMonthlySummary(empId, dateStr) {
 
         const d = parseAttendanceDate(key);
 
-        // Exclude Sundays and holidays
 
         if (
             d.getUTCDay() === 0 ||
@@ -332,7 +293,7 @@ async function updateMonthlySummary(empId, dateStr) {
 
         } else if (d < today) {
 
-            // Previous unmarked working days = Absent
+        
 
             summary.absent++;
 
@@ -340,9 +301,7 @@ async function updateMonthlySummary(empId, dateStr) {
 
     }
 
-    // Recalculate instead of incrementing.
-    // Prevent check-in/check-out double counting.
-
+  
     await MonthlySummary.updateOne(
 
         {
@@ -363,10 +322,7 @@ async function updateMonthlySummary(empId, dateStr) {
 }
 
 
-// ==========================================
-// MARK ATTENDANCE FROM MOBILE APP
-// POST /mark
-// ==========================================
+
 
 router.post('/mark', async (req, res) => {
 
@@ -426,10 +382,7 @@ router.post('/mark', async (req, res) => {
 
         });
 
-        // ==================================
-        // UPDATE EXISTING ATTENDANCE
-        // ==================================
-
+      
         if (attendance) {
 
             if (
@@ -458,8 +411,7 @@ router.post('/mark', async (req, res) => {
 
             }
 
-            // Mark Check-In
-
+          
             if (type === 'in') {
 
                 attendance.inTime = time;
@@ -474,7 +426,6 @@ router.post('/mark', async (req, res) => {
 
             }
 
-            // Mark Check-Out
 
             else if (type === 'out') {
 
@@ -484,14 +435,14 @@ router.post('/mark', async (req, res) => {
 
             }
 
-            // Apply updated attendance logic
+         
 
             attendance.status =
                 effectiveStatus(attendance);
 
             await attendance.save();
 
-            // Update monthly summary
+            
 
             await updateMonthlySummary(
                 empId,
@@ -506,9 +457,7 @@ router.post('/mark', async (req, res) => {
 
         }
 
-        // ==================================
-        // CREATE NEW ATTENDANCE RECORD
-        // ==================================
+       
 
         else {
 
@@ -536,8 +485,7 @@ router.post('/mark', async (req, res) => {
 
             });
 
-            // Calculate attendance status
-
+           
             newAttendance.status = determineStatus(
 
                 newAttendance.inTime,
@@ -548,8 +496,7 @@ router.post('/mark', async (req, res) => {
 
             await newAttendance.save();
 
-            // Update monthly summary
-
+            
             await updateMonthlySummary(
                 empId,
                 date
@@ -581,10 +528,7 @@ router.post('/mark', async (req, res) => {
 });
 
 
-// ==========================================
-// TEST LOCATIONIQ API
-// GET /test-location
-// ==========================================
+
 
 router.get('/test-location', async (req, res) => {
 
@@ -645,11 +589,7 @@ router.get('/test-location', async (req, res) => {
 });
 
 
-// ==========================================
-// FIX OLD ATTENDANCE STATUS
-// GET /fix-attendance-status
-// RESTRICT TO AUTHORIZED OPERATORS
-// ==========================================
+
 
 router.get("/fix-attendance-status", async (req, res) => {
 
@@ -709,11 +649,7 @@ router.get("/fix-attendance-status", async (req, res) => {
 });
 
 
-// ==========================================
-// REBUILD MONTHLY ATTENDANCE SUMMARY
-// GET /rebuild-monthly-summary
-// RESTRICT TO AUTHORIZED OPERATORS
-// ==========================================
+
 
 router.get("/rebuild-monthly-summary", async (req, res) => {
 
@@ -786,11 +722,6 @@ router.get("/rebuild-monthly-summary", async (req, res) => {
 });
 
 
-// ==========================================
-// GET ATTENDANCE DATA FROM MOBILE APP
-// HR ADMIN DASHBOARD
-// GET /all
-// ==========================================
 
 router.get("/all", async (req, res) => {
 
@@ -843,7 +774,7 @@ router.get("/all", async (req, res) => {
 
         }
 
-        // Fetch existing mobile app attendance data
+        
 
         const records = await Attendance.find(filter)
 
@@ -855,9 +786,7 @@ router.get("/all", async (req, res) => {
 
             .lean();
 
-        // Calculate attendance status using updated logic
-        // Also handles old records with missing status
-
+     
         const attendances = records.map(att => ({
 
             ...att,
@@ -867,12 +796,7 @@ router.get("/all", async (req, res) => {
         }));
 
 
-        // ==================================
-        // DASHBOARD CARDS CALCULATION
-        // ==================================
-
-        // Present + Half Day employees
-
+       
         const present = attendances.filter(
 
             att =>
@@ -882,7 +806,7 @@ router.get("/all", async (req, res) => {
         ).length;
 
 
-        // Absent employees
+     
 
         const absent = attendances.filter(
 
@@ -891,8 +815,7 @@ router.get("/all", async (req, res) => {
         ).length;
 
 
-        // On Leave employees
-
+       
         const leave = attendances.filter(
 
             att => att.status === "leave"
@@ -900,7 +823,7 @@ router.get("/all", async (req, res) => {
         ).length;
 
 
-        // Half Day employees
+        
 
         const halfday = attendances.filter(
 
@@ -909,14 +832,11 @@ router.get("/all", async (req, res) => {
         ).length;
 
 
-        // Total attendance records
-
+      
         const total = attendances.length;
 
 
-        // Attendance rate
-        // Half Day is already included in Present
-
+      
         const attendanceRate = total > 0
 
             ? Number(
@@ -930,9 +850,7 @@ router.get("/all", async (req, res) => {
             : 0;
 
 
-        // ==================================
-        // FINAL API RESPONSE
-        // ==================================
+      
 
         return res.status(200).json({
 
