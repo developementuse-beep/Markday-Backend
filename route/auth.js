@@ -1,22 +1,84 @@
-const express = require('express');
-const 
-router = express.Router();
-const User = require('../model/user');
-const bcrypt = require('bcrypt');
+
+const express = require("express");
+const router = express.Router();
+
+const User = require("../model/user");
+const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
 const Department = require("../model/Department");
 
 const { protect } = require("../middleware/auth");
-const checkEmployeeLimit = require("../middleware/checkLimit"); // ⚡ NEW
-const {  loginLimiter, registerLimiter}= require('../middleware/rateLimiter')
+
+const checkEmployeeLimit = require(
+  "../middleware/checkLimit"
+);
+
+const {
+  loginLimiter,
+  registerLimiter,
+} = require("../middleware/rateLimiter");
+
+
+// =====================================================
+// ADMIN AUTHORIZATION
+// =====================================================
+
+function requireAdmin(req, res, next) {
+
+  if (
+    !req.user ||
+    !["admin", "hr_admin"].includes(req.user.role) ||
+    !req.user.companyId
+  ) {
+
+    return res.status(403).json({
+      success: false,
+      error: "Admin access required",
+    });
+
+  }
+
+  next();
+
+}
+
+
+// =====================================================
+// REMOVE PASSWORD FROM RESPONSE
+// =====================================================
+
+function safeUserResponse(user) {
+
+  const data = user.toObject();
+
+  delete data.password;
+
+  return data;
+
+}
+
+
+// =====================================================
+// ADMIN CREATE USER
+// =====================================================
 
 router.post(
-  "/admin/create-user",registerLimiter,
+  "/admin/create-user",
+
+  registerLimiter,
+
   protect,
+
+  requireAdmin,
+
   checkEmployeeLimit,
+
   async (req, res) => {
+
     try {
+
       const {
+        empId,
         name,
         email,
         password,
@@ -26,7 +88,12 @@ router.post(
         departmentId,
       } = req.body;
 
+
+      // REQUIRED FIELD VALIDATION
+
       if (
+        typeof empId !== "string" ||
+        !empId.trim() ||
         !name ||
         !email ||
         !password ||
@@ -35,10 +102,24 @@ router.post(
         !role ||
         !departmentId
       ) {
+
         return res.status(400).json({
+
+          success: false,
+
           error: "All fields required",
+
         });
+
       }
+
+
+      // MANUAL EMPLOYEE ID
+
+      const employeeId = empId.trim();
+
+
+      // VALIDATE ROLE
 
       const allowedRoles = [
         "employee",
@@ -48,339 +129,889 @@ router.post(
       ];
 
       if (!allowedRoles.includes(role)) {
+
         return res.status(400).json({
+
           error: "Invalid role",
+
         });
+
       }
 
-      // Validate Department
+
+      // HR ADMIN CANNOT CREATE HIGHER PRIVILEGED USERS
+
+      if (
+        req.user.role === "hr_admin" &&
+        ["admin", "hr_admin"].includes(role)
+      ) {
+
+        return res.status(403).json({
+
+          error: "You cannot assign this role",
+
+        });
+
+      }
+
+
+      // VALIDATE DEPARTMENT
+
       const department = await Department.findOne({
+
         _id: departmentId,
+
         companyId: req.user.companyId,
+
         isActive: true,
+
       });
 
       if (!department) {
+
         return res.status(404).json({
+
           error: "Department not found",
+
         });
+
       }
 
+
+      // CHECK DUPLICATE EMPLOYEE ID
+      // Global check because login uses empId only
+
+      const existingEmployeeId = await User.findOne({
+
+        empId: employeeId,
+
+      });
+
+      if (existingEmployeeId) {
+
+        return res.status(409).json({
+
+          success: false,
+
+          error: "Employee ID already exists",
+
+        });
+
+      }
+
+
+      // CHECK EXISTING USER
+
       const existingUser = await User.findOne({
-        email: email.trim().toLowerCase(),
-        companyId: req.user.companyId,
+
+        $or: [
+
+          {
+            email: email.trim().toLowerCase(),
+            companyId: req.user.companyId,
+          },
+
+          {
+            phone: phone.trim(),
+          },
+
+        ],
+
       });
 
       if (existingUser) {
+
         return res.status(409).json({
+
           error: "User already exists",
+
         });
+
       }
 
-      const empId =
-        name.substring(0, 3).toUpperCase() +
-        Math.floor(100 + Math.random() * 900);
 
-      const hashedPassword = await bcrypt.hash(password, 10);
+      // HASH PASSWORD
+
+      const hashedPassword = await bcrypt.hash(
+        password,
+        10
+      );
+
+
+      // CREATE NEW USER
 
       const newUser = new User({
+
         companyId: req.user.companyId,
-        empId,
+
+        empId: employeeId,
+
         name: name.trim(),
+
         email: email.trim().toLowerCase(),
+
         phone: phone.trim(),
+
         hireDate: new Date(hireDate),
+
         password: hashedPassword,
+
         role,
+
         department: departmentId,
+
       });
 
       await newUser.save();
 
-      res.status(201).json({
+
+      // SUCCESS RESPONSE
+
+      return res.status(201).json({
+
         success: true,
+
         message: `${role} created successfully`,
-        empId,
-        user: newUser,
+
+        empId: newUser.empId,
+
+        user: safeUserResponse(newUser),
+
       });
 
     } catch (err) {
+
       console.error("Create User Error:", err);
 
-      res.status(500).json({
+      if (err.code === 11000) {
+
+        return res.status(409).json({
+
+          success: false,
+
+          error: "Employee ID or user already exists",
+
+        });
+
+      }
+
+      return res.status(500).json({
+
         success: false,
+
         error: "Error creating user",
+
       });
+
     }
+
   }
 );
 
 
+// =====================================================
+// REGISTER EMPLOYEE FROM ADMIN REGISTRATION FORM
+// =====================================================
 
-/* =====================================================
-   📝 REGISTER (PUBLIC EMPLOYEE ENTRY)
-===================================================== */
+router.post(
 
-router.post("/register-form",registerLimiter, async (req, res) => {
-  try {
-    const {
-      name,
-      email,
-      password,
-      phone,
-      photo,
-      gender,
-      hireDate,
-      companyId,
-      departmentId,
-    } = req.body;
+  "/register-form",
 
-    if (
-      !name ||
-      !email ||
-      !password ||
-      !phone ||
-      !hireDate ||
-      !companyId ||
-      !departmentId
-    ) {
-      return res.status(400).json({
-        error: "Please fill all required fields",
-      });
-    }
+  registerLimiter,
 
-    // Validate Department
-    const department = await Department.findOne({
-      _id: departmentId,
-      companyId,
-      isActive: true,
-    });
+  protect,
 
-    if (!department) {
-      return res.status(404).json({
-        error: "Department not found",
-      });
-    }
+  requireAdmin,
 
-    const existingUser = await User.findOne({
-      $or: [
-        {
-          email: email.trim().toLowerCase(),
-          companyId,
-        },
-        {
-          phone: phone.trim(),
-          companyId,
-        },
-      ],
-    });
+  checkEmployeeLimit,
 
-    if (existingUser) {
-      return res.status(409).json({
-        error: "User already exists in this company",
-      });
-    }
+  async (req, res) => {
 
-    const empId =
-      name.substring(0, 3).toUpperCase() +
-      Math.floor(100 + Math.random() * 900);
-
-    const hashedPassword = await bcrypt.hash(password, 10);
-
-    const newUser = new User({
-      companyId,
-      empId,
-      name: name.trim(),
-      email: email.trim().toLowerCase(),
-      phone: phone.trim(),
-      photo,
-      gender,
-      hireDate: new Date(hireDate),
-      password: hashedPassword,
-      department: departmentId,
-    });
-
-    await newUser.save();
-
-    res.status(201).json({
-      success: true,
-      message: "Registered successfully",
-      empId,
-      user: newUser,
-    });
-
-  } catch (err) {
-    console.error("Register error:", err);
-
-    res.status(500).json({
-      success: false,
-      error: "Server error during registration",
-    });
-  }
-});
+    try {
 
 
+      // FRONTEND REGISTRATION FORM FIELDS ONLY
 
-/* =====================================================
-   🔐 LOGIN (JWT READY)
-===================================================== */
+      const {
 
-router.post('/login',loginLimiter, async (req, res) => {
-  try {
+        empId,
 
-    const { empId, password } = req.body;
+        name,
 
-    if (!empId || !password) {
-      return res.status(400).json({
-        error: 'Please provide employee ID and password'
-      });
-    }
+        designation,
 
-    const user = await User.findOne({ empId });
+        phone,
 
-    if (!user) {
-      return res.status(404).json({ error: 'User not found' });
-    }
+        email,
 
-    const isMatch = await bcrypt.compare(password, user.password);
+        gender,
 
-    if (!isMatch) {
-      return res.status(401).json({ error: 'Invalid password' });
-    }
+        hireDate,
 
- const accessToken = jwt.sign(
-  {
-    id: user._id
-  },
-  process.env.JWT_SECRET,
-  {
-    expiresIn: "15m"
-  }
-);
+        aadhaarNumber,
 
-const refreshToken = jwt.sign(
-  {
-    id: user._id
-  },
-  process.env.JWT_REFRESH_SECRET,
-  {
-    expiresIn: "7d"
-  }
-);
+        panNumber,
 
-res.json({
-  success: true,
-  message: "Login successful",
+        accountNumber,
 
-  accessToken,
-  refreshToken,
+        ifscCode,
 
-  user: {
-    id: user._id,
-    name: user.name,
-    empId: user.empId,
-    role: user.role,
-    companyId: user.companyId,
-    fcmToken: user.fcmToken
-  }
-});
+        password,
 
-  } catch (err) {
-    console.error('Login error:', err);
-    res.status(500).json({ error: 'Server error during login' });
-  }
-});
+        photo,
 
-router.post('/save-fcm-token', protect, async (req, res) => {
-  try {
+      } = req.body;
 
-    const { fcmToken } = req.body;
 
-    if (!fcmToken) {
-      return res.status(400).json({
-        success: false,
-        error: "FCM token is required"
-      });
-    }
+      // VALIDATE REQUIRED FIELDS
 
-    const user = await User.findByIdAndUpdate(
-      req.user.id,
-      {
-        fcmToken
-      },
-      {
-        new: true
+      const requiredFields = {
+
+        empId,
+
+        name,
+
+        designation,
+
+        phone,
+
+        email,
+
+        gender,
+
+        hireDate,
+
+        aadhaarNumber,
+
+        panNumber,
+
+        accountNumber,
+
+        ifscCode,
+
+        password,
+
+        photo,
+
+      };
+
+      const missingFields = Object.entries(
+        requiredFields
+      )
+        .filter(
+          ([key, value]) =>
+            typeof value !== "string" ||
+            !value.trim()
+        )
+        .map(([key]) => key);
+
+      if (missingFields.length > 0) {
+
+        return res.status(400).json({
+
+          success: false,
+
+          error: "Please fill all required fields",
+
+          missingFields,
+
+        });
+
       }
-    );
 
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-        error: "User not found"
-      });
-    }
 
-    res.json({
-      success: true,
-      message: "FCM token saved successfully"
-    });
+      // MANUALLY ASSIGNED EMPLOYEE ID
 
-  } catch (err) {
-    console.error("Save FCM Token Error:", err);
+      const employeeId = empId.trim();
 
-    res.status(500).json({
-      success: false,
-      error: err.message
-    });
-  }
-});
 
-router.post("/refresh", async (req, res) => {
-  try {
-    const { refreshToken } = req.body;
+      // GET COMPANY FROM LOGGED-IN ADMIN
 
-    if (!refreshToken) {
-      return res.status(401).json({
-        success: false,
-        message: "Refresh token missing"
-      });
-    }
+      const companyId = req.user.companyId;
 
-    const decoded = jwt.verify(
-      refreshToken,
-      process.env.JWT_REFRESH_SECRET
-    );
 
-    const user = await User.findById(decoded.id).select("-password");
+      // VALIDATE JOINING DATE
 
-    if (!user) {
-      return res.status(401).json({
-        success: false,
-        message: "User not found"
-      });
-    }
+      const joiningDate = new Date(hireDate);
 
-    const accessToken = jwt.sign(
-      {
-        id: user._id
-      },
-      process.env.JWT_SECRET,
-      {
-        expiresIn: "15m"
+      if (Number.isNaN(joiningDate.getTime())) {
+
+        return res.status(400).json({
+
+          success: false,
+
+          error: "Invalid joining date",
+
+        });
+
       }
-    );
 
-    res.json({
-      success: true,
-      accessToken
-    });
 
-  } catch (err) {
-    return res.status(401).json({
-      success: false,
-      message: "Invalid or expired refresh token"
-    });
+      // CHECK DUPLICATE EMPLOYEE ID
+
+      const existingEmployeeId = await User.findOne({
+
+        empId: employeeId,
+
+      });
+
+      if (existingEmployeeId) {
+
+        return res.status(409).json({
+
+          success: false,
+
+          error: "Employee ID already exists",
+
+        });
+
+      }
+
+
+      // CHECK DUPLICATE EMAIL OR PHONE
+
+      const existingUser = await User.findOne({
+
+        $or: [
+
+          {
+
+            email: email.trim().toLowerCase(),
+
+            companyId,
+
+          },
+
+          {
+
+            phone: phone.trim(),
+
+          },
+
+        ],
+
+      });
+
+      if (existingUser) {
+
+        return res.status(409).json({
+
+          success: false,
+
+          error: "User already exists",
+
+        });
+
+      }
+
+
+      // FIND DEPARTMENT
+      // Department is required in existing User schema.
+      // Since frontend has no department field,
+      // automatically use it only if exactly one exists.
+
+      const departments = await Department.find({
+
+        companyId,
+
+        isActive: true,
+
+      })
+        .select("_id")
+        .limit(2);
+
+      if (departments.length !== 1) {
+
+        return res.status(400).json({
+
+          success: false,
+
+          error:
+            "A single active department is required. Please configure a default department for registration.",
+
+        });
+
+      }
+
+      const department = departments[0];
+
+
+      // HASH PASSWORD
+
+      const hashedPassword = await bcrypt.hash(
+
+        password,
+
+        10
+
+      );
+
+
+      // CREATE EMPLOYEE
+
+      const newUser = new User({
+
+        empId: employeeId,
+
+        name: name.trim(),
+
+        designation: designation.trim(),
+
+        phone: phone.trim(),
+
+        email: email.trim().toLowerCase(),
+
+        gender: gender.trim(),
+
+        hireDate: joiningDate,
+
+        aadhaarNumber: aadhaarNumber.trim(),
+
+        panNumber: panNumber.trim(),
+
+        accountNumber: accountNumber.trim(),
+
+        ifscCode: ifscCode.trim(),
+
+        password: hashedPassword,
+
+        photo,
+
+        companyId,
+
+        department: department._id,
+
+        role: "employee",
+
+      });
+
+
+      // SAVE EMPLOYEE
+
+      await newUser.save();
+
+
+      // SUCCESS RESPONSE
+
+      return res.status(201).json({
+
+        success: true,
+
+        message: "Registered successfully",
+
+        empId: newUser.empId,
+
+        user: {
+
+          id: newUser._id,
+
+          empId: newUser.empId,
+
+          name: newUser.name,
+
+          email: newUser.email,
+
+          role: newUser.role,
+
+          companyId: newUser.companyId,
+
+        },
+
+      });
+
+    } catch (err) {
+
+      console.error("Register error:", err);
+
+      if (err.code === 11000) {
+
+        return res.status(409).json({
+
+          success: false,
+
+          error: "Employee ID or user already exists",
+
+        });
+
+      }
+
+      return res.status(500).json({
+
+        success: false,
+
+        error: "Server error during registration",
+
+      });
+
+    }
+
   }
-});
+
+);
+
+
+// =====================================================
+// LOGIN (JWT READY)
+// =====================================================
+
+router.post(
+
+  "/login",
+
+  loginLimiter,
+
+  async (req, res) => {
+
+    try {
+
+      const {
+
+        empId,
+
+        password,
+
+      } = req.body;
+
+
+      if (
+        typeof empId !== "string" ||
+        !empId.trim() ||
+        typeof password !== "string" ||
+        !password
+      ) {
+
+        return res.status(400).json({
+
+          error: "Please provide employee ID and password",
+
+        });
+
+      }
+
+
+      // FIND EMPLOYEE USING MANUAL EMPLOYEE ID
+
+      const user = await User.findOne({
+
+        empId: empId.trim(),
+
+      });
+
+
+      if (!user) {
+
+        return res.status(404).json({
+
+          error: "User not found",
+
+        });
+
+      }
+
+
+      // VERIFY PASSWORD
+
+      const isMatch = await bcrypt.compare(
+
+        password,
+
+        user.password
+
+      );
+
+
+      if (!isMatch) {
+
+        return res.status(401).json({
+
+          error: "Invalid password",
+
+        });
+
+      }
+
+
+      // GENERATE ACCESS TOKEN
+
+      const accessToken = jwt.sign(
+
+        {
+
+          id: user._id,
+
+        },
+
+        process.env.JWT_SECRET,
+
+        {
+
+          expiresIn: "15m",
+
+        }
+
+      );
+
+
+      // GENERATE REFRESH TOKEN
+
+      const refreshToken = jwt.sign(
+
+        {
+
+          id: user._id,
+
+        },
+
+        process.env.JWT_REFRESH_SECRET,
+
+        {
+
+          expiresIn: "7d",
+
+        }
+
+      );
+
+
+      // LOGIN RESPONSE
+
+      return res.json({
+
+        success: true,
+
+        message: "Login successful",
+
+        accessToken,
+
+        refreshToken,
+
+        user: {
+
+          id: user._id,
+
+          name: user.name,
+
+          empId: user.empId,
+
+          role: user.role,
+
+          companyId: user.companyId,
+
+          fcmToken: user.fcmToken,
+
+        },
+
+      });
+
+    } catch (err) {
+
+      console.error("Login error:", err);
+
+      return res.status(500).json({
+
+        error: "Server error during login",
+
+      });
+
+    }
+
+  }
+
+);
+
+
+// =====================================================
+// SAVE FCM TOKEN
+// =====================================================
+
+router.post(
+
+  "/save-fcm-token",
+
+  protect,
+
+  async (req, res) => {
+
+    try {
+
+      const { fcmToken } = req.body;
+
+
+      if (!fcmToken) {
+
+        return res.status(400).json({
+
+          success: false,
+
+          error: "FCM token is required",
+
+        });
+
+      }
+
+
+      const user = await User.findByIdAndUpdate(
+
+        req.user.id,
+
+        {
+
+          fcmToken,
+
+        },
+
+        {
+
+          new: true,
+
+        }
+
+      );
+
+
+      if (!user) {
+
+        return res.status(404).json({
+
+          success: false,
+
+          error: "User not found",
+
+        });
+
+      }
+
+
+      return res.json({
+
+        success: true,
+
+        message: "FCM token saved successfully",
+
+      });
+
+    } catch (err) {
+
+      console.error("Save FCM Token Error:", err);
+
+      return res.status(500).json({
+
+        success: false,
+
+        error: err.message,
+
+      });
+
+    }
+
+  }
+
+);
+
+
+// =====================================================
+// REFRESH ACCESS TOKEN
+// =====================================================
+
+router.post(
+
+  "/refresh",
+
+  async (req, res) => {
+
+    try {
+
+      const { refreshToken } = req.body;
+
+
+      if (!refreshToken) {
+
+        return res.status(401).json({
+
+          success: false,
+
+          message: "Refresh token missing",
+
+        });
+
+      }
+
+
+      const decoded = jwt.verify(
+
+        refreshToken,
+
+        process.env.JWT_REFRESH_SECRET
+
+      );
+
+
+      const user = await User.findById(
+
+        decoded.id
+
+      ).select("-password");
+
+
+      if (!user) {
+
+        return res.status(401).json({
+
+          success: false,
+
+          message: "User not found",
+
+        });
+
+      }
+
+
+      const accessToken = jwt.sign(
+
+        {
+
+          id: user._id,
+
+        },
+
+        process.env.JWT_SECRET,
+
+        {
+
+          expiresIn: "15m",
+
+        }
+
+      );
+
+
+      return res.json({
+
+        success: true,
+
+        accessToken,
+
+      });
+
+    } catch (err) {
+
+      return res.status(401).json({
+
+        success: false,
+
+        message: "Invalid or expired refresh token",
+
+      });
+
+    }
+
+  }
+
+);
+
+
+// =====================================================
+// EXPORT ROUTER
+// =====================================================
 
 module.exports = router;
