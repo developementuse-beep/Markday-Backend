@@ -16,11 +16,15 @@ const fraction = {
 const PayrollStatutoryConfigSchema =
     new mongoose.Schema(
         {
+            // EMPLOYEE DETAILS
+
             empId: {
                 type: String,
                 required: true,
                 trim: true
             },
+
+            // CONFIGURATION EFFECTIVE MONTH
 
             month: {
                 type: String,
@@ -28,7 +32,9 @@ const PayrollStatutoryConfigSchema =
                 match: /^\d{4}-(0[1-9]|1[0-2])$/
             },
 
-            // PF ELIGIBILITY
+            // ==========================
+            // PF CONFIGURATION
+            // ==========================
 
             pfApplicable: {
                 type: Boolean,
@@ -47,15 +53,25 @@ const PayrollStatutoryConfigSchema =
                 required: true
             },
 
-            pfEmployeeRate: fraction,
+            pfEmployeeRate: {
+                type: Number,
+                default: 0.12,
+                min: 0,
+                max: 1
+            },
 
-            pfEmployerRate: fraction,
-
-            // 0 = approved uncapped contribution
+            pfEmployerRate: {
+                type: Number,
+                default: 0.12,
+                min: 0,
+                max: 1
+            },
 
             pfWageCeiling: amount,
 
-            // ESI ELIGIBILITY
+            // ==========================
+            // ESI CONFIGURATION
+            // ==========================
 
             esiApplicable: {
                 type: Boolean,
@@ -79,22 +95,43 @@ const PayrollStatutoryConfigSchema =
                 required: true
             },
 
-            esiEmployeeRate: fraction,
+            esiEmployeeRate: {
+                type: Number,
+                default: 0.0075,
+                min: 0,
+                max: 1
+            },
 
-            esiEmployerRate: fraction,
+            esiEmployerRate: {
+                type: Number,
+                default: 0.0325,
+                min: 0,
+                max: 1
+            },
 
-            // APPROVED ANNUAL TAX LIABILITY
+            // ==========================
+            // TDS CONFIGURATION
+            // ==========================
+
+            taxFinancialYear: {
+                type: String,
+                match: /^\d{4}-\d{4}$/
+            },
 
             annualTaxLiability: amount,
 
-            // TDS DEDUCTED OUTSIDE THIS SYSTEM
-
-            priorExternalTds: amount
+            priorExternalTds: {
+                type: Number,
+                default: 0,
+                min: 0
+            }
         },
         {
             timestamps: true
         }
     );
+
+// EMPLOYEE AND EFFECTIVE MONTH INDEX
 
 PayrollStatutoryConfigSchema.index(
     {
