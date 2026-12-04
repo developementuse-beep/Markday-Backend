@@ -1,143 +1,123 @@
 const mongoose = require("mongoose");
 
+const requiredNumber = {
+    type: Number,
+    required: true
+};
+
+const number = {
+    type: Number,
+    default: 0
+};
+
+const deduction = {
+    type: Number,
+    default: 0,
+    min: 0
+};
+
 const PayrollSchema = new mongoose.Schema(
-  {
-    empId: {
-      type: String,
-      required: true,
-      index: true,
-    },
+    {
+        // EMPLOYEE DETAILS
 
-    month: {
-      type: String,
-      required: true,
-      index: true,
-    },
+        empId: {
+            type: String,
+            required: true,
+            index: true
+        },
 
-    salary: {
-      type: Number,
-      required: true,
-    },
+        month: {
+            type: String,
+            required: true,
+            index: true
+        },
 
-    daysInMonth: {
-      type: Number,
-      required: true,
-    },
+        // SALARY DETAILS
 
-    dailySalary: {
-      type: Number,
-      required: true,
-    },
+        salary: requiredNumber,
+        daysInMonth: requiredNumber,
+        dailySalary: requiredNumber,
+        hourlyRate: requiredNumber,
+        totalOfficeDays: requiredNumber,
 
-    hourlyRate: {
-      type: Number,
-      required: true,
-    },
+        // ATTENDANCE DETAILS
 
-    totalOfficeDays: {
-      type: Number,
-      required: true,
-    },
+        presentDays: number,
+        leaveDays: number,
+        halfDay: number,
+        absentDays: number,
+        holidayDays: number,
+        sundayDays: number,
+        payableDays: number,
+        workingDays: number,
+        nonWorkingPaidDays: number,
 
-    presentDays: {
-      type: Number,
-      default: 0,
-    },
+        // EARNINGS
 
-    leaveDays: {
-      type: Number,
-      default: 0,
-    },
+        attendanceSalary: number,
+        sundayHolidaySalary: number,
+        overtimeHours: number,
+        overtimeAmount: number,
+        food: number,
+        stay: number,
+        grossSalary: number,
 
-    halfDay: {
-      type: Number,
-      default: 0,
-    },
+        // ADVANCE
 
-    absentDays: {
-      type: Number,
-      default: 0,
-    },
+        advance: number,
 
-    holidayDays: {
-      type: Number,
-      default: 0,
-    },
+        // EMPLOYEE STATUTORY DEDUCTIONS
 
-    sundayDays: {
-      type: Number,
-      default: 0,
-    },
+        pf: deduction,
+        esi: deduction,
+        tds: deduction,
 
-    payableDays: {
-      type: Number,
-      default: 0,
-    },
+        // EMPLOYER CONTRIBUTION
 
-    attendanceSalary: {
-      type: Number,
-      default: 0,
-    },
+        employerPf: deduction,
+        employerEsi: deduction,
 
-    overtimeHours: {
-      type: Number,
-      default: 0,
-    },
+        // ELIGIBLE WAGES
 
-    overtimeAmount: {
-      type: Number,
-      default: 0,
-    },
+        pfWages: deduction,
+        esiWages: deduction,
 
-    advance: {
-      type: Number,
-      default: 0,
-    },
+        // FINAL SALARY
 
-    food: {
-      type: Number,
-      default: 0,
-    },
+        totalDeductions: deduction,
+        netPayable: number,
 
-    stay: {
-      type: Number,
-      default: 0,
-    },
+        // BANK DETAILS
 
-    grossSalary: {
-      type: Number,
-      default: 0,
-    },
+        bankName: String,
+        accountNumber: String,
+        ifscCode: String,
+        designation: String,
+        companyName: String,
 
-    netPayable: {
-      type: Number,
-      default: 0,
+        generatedDate: {
+            type: Date,
+            default: Date.now
+        }
     },
-
-    bankName: String,
-    accountNumber: String,
-    ifscCode: String,
-    designation: String,
-    companyName: String,
-
-    generatedDate: {
-      type: Date,
-      default: Date.now,
-    },
-  },
-  {
-    timestamps: true,
-  }
+    {
+        timestamps: true
+    }
 );
+
+// PREVENT DUPLICATE MONTHLY PAYROLL
 
 PayrollSchema.index(
-  {
-    empId: 1,
-    month: 1,
-  },
-  {
-    unique: true,
-  }
+    {
+        empId: 1,
+        month: 1
+    },
+    {
+        unique: true
+    }
 );
 
-module.exports = mongoose.model("Payroll", PayrollSchema);
+module.exports = mongoose.model(
+    "Payroll",
+    PayrollSchema
+);

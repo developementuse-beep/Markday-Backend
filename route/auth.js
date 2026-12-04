@@ -653,171 +653,143 @@ router.post(
 // =====================================================
 // LOGIN (JWT READY)
 // =====================================================
+/* =====================================================
+   LOGIN - OPTIMIZED
+===================================================== */
 
-router.post(
+router.post("/login", loginLimiter, async (req, res) => {
 
-  "/login",
+  const { performance } = require("node:perf_hooks");
 
-  loginLimiter,
+  const startTime = performance.now();
 
-  async (req, res) => {
+  const timings = {
+    database: 0,
+    bcrypt: 0,
+    jwt: 0,
+    total: 0
+  };
 
-    try {
+  try {
 
-      const {
+    const { empId, password } = req.body || {};
 
-        empId,
-
-        password,
-
-      } = req.body;
-
-
-      if (
-        typeof empId !== "string" ||
-        !empId.trim() ||
-        typeof password !== "string" ||
-        !password
-      ) {
-
-        return res.status(400).json({
-
-          error: "Please provide employee ID and password",
-
-        });
-
-      }
-
-
-      // FIND EMPLOYEE USING MANUAL EMPLOYEE ID
-
-      const user = await User.findOne({
-
-        empId: empId.trim(),
-
+    if (
+      typeof empId !== "string" ||
+      !empId.trim() ||
+      typeof password !== "string" ||
+      !password
+    ) {
+      return res.status(400).json({
+        success: false,
+        error: "Please provide employee ID and password"
       });
-
-
-      if (!user) {
-
-        return res.status(404).json({
-
-          error: "User not found",
-
-        });
-
-      }
-
-
-      // VERIFY PASSWORD
-
-      const isMatch = await bcrypt.compare(
-
-        password,
-
-        user.password
-
-      );
-
-
-      if (!isMatch) {
-
-        return res.status(401).json({
-
-          error: "Invalid password",
-
-        });
-
-      }
-
-
-      // GENERATE ACCESS TOKEN
-
-      const accessToken = jwt.sign(
-
-        {
-
-          id: user._id,
-
-        },
-
-        process.env.JWT_SECRET,
-
-        {
-
-          expiresIn: "15m",
-
-        }
-
-      );
-
-
-      // GENERATE REFRESH TOKEN
-
-      const refreshToken = jwt.sign(
-
-        {
-
-          id: user._id,
-
-        },
-
-        process.env.JWT_REFRESH_SECRET,
-
-        {
-
-          expiresIn: "7d",
-
-        }
-
-      );
-
-
-      // LOGIN RESPONSE
-
-      return res.json({
-
-        success: true,
-
-        message: "Login successful",
-
-        accessToken,
-
-        refreshToken,
-
-        user: {
-
-          id: user._id,
-
-          name: user.name,
-
-          empId: user.empId,
-
-          role: user.role,
-
-          companyId: user.companyId,
-
-          fcmToken: user.fcmToken,
-
-        },
-
-      });
-
-    } catch (err) {
-
-      console.error("Login error:", err);
-
-      return res.status(500).json({
-
-        error: "Server error during login",
-
-      });
-
     }
+
+    // OPTIMIZED DATABASE QUERY
+
+    const dbStart = performance.now();
+
+    const user = await User.findOne({
+      empId: empId.trim()
+    })
+      .select("_id empId name role companyId fcmToken password")
+      .lean();
+
+    timings.database = Math.round(
+      performance.now() - dbStart
+    );
+
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        error: "Invalid employee ID or password"
+      });
+    }
+
+    // PASSWORD VERIFICATION
+
+    const bcryptStart = performance.now();
+
+    const isMatch = await bcrypt.compare(
+      password,
+      user.password
+    );
+
+    timings.bcrypt = Math.round(
+      performance.now() - bcryptStart
+    );
+
+    if (!isMatch) {
+      return res.status(401).json({
+        success: false,
+        error: "Invalid employee ID or password"
+      });
+    }
+
+    // JWT TOKEN GENERATION
+
+    const jwtStart = performance.now();
+
+    const accessToken = jwt.sign(
+      { id: user._id },
+      process.env.JWT_SECRET,
+      { expiresIn: "15m" }
+    );
+
+    const refreshToken = jwt.sign(
+      { id: user._id },
+      process.env.JWT_REFRESH_SECRET,
+      { expiresIn: "7d" }
+    );
+
+    timings.jwt = Math.round(
+      performance.now() - jwtStart
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Login successful",
+
+      accessToken,
+      refreshToken,
+
+      user: {
+        id: user._id,
+        name: user.name,
+        empId: user.empId,
+        role: user.role,
+        companyId: user.companyId,
+        fcmToken: user.fcmToken
+      }
+    });
+
+  } catch (err) {
+
+    console.error("Login Error:", err.name);
+
+    return res.status(500).json({
+      success: false,
+      error: "Unable to login. Please try again later."
+    });
+
+  } finally {
+
+    timings.total = Math.round(
+      performance.now() - startTime
+    );
+
+    console.log("LOGIN PERFORMANCE:", {
+      database: `${timings.database} ms`,
+      bcrypt: `${timings.bcrypt} ms`,
+      jwt: `${timings.jwt} ms`,
+      total: `${timings.total} ms`,
+      statusCode: res.statusCode
+    });
 
   }
 
-);
+});
 
 
 // =====================================================
