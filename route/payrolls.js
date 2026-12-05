@@ -12,16 +12,39 @@ const {
     calculateStatutory
 } = require("../util/payrollCalculator");
 
-const {
-    protect,
-    authorize
-} = require("../middleware/auth");
-
 // ==========================================
 // HELPER FUNCTIONS
 // ==========================================
 
 const fix = (n) => Number(Number(n).toFixed(2));
+
+function deductionAmount(value, field) {
+
+    if (
+        value === undefined ||
+        value === null ||
+        value === ""
+    ) {
+        return 0;
+    }
+
+    if (
+        (typeof value !== "number" &&
+         typeof value !== "string") ||
+        !Number.isFinite(Number(value)) ||
+        Number(value) < 0
+    ) {
+        const error = new Error(
+            `${field} must be a non-negative number`
+        );
+
+        error.status = 400;
+
+        throw error;
+    }
+
+    return fix(value);
+}
 
 const monthNames = [
     "January",
@@ -38,63 +61,35 @@ const monthNames = [
     "December"
 ];
 
-function validMonth(month) {
-    return typeof month === "string" &&
-        /^\d{4}-(0[1-9]|1[0-2])$/.test(month);
-}
-
-function deductionAmount(value, field) {
-
-    if (
-        value === undefined ||
-        value === null ||
-        value === ""
-    ) {
-        return 0;
-    }
-
-    if (
-        !["number", "string"].includes(typeof value) ||
-        !Number.isFinite(Number(value)) ||
-        Number(value) < 0
-    ) {
-        const error = new Error(
-            `${field} must be a non-negative number`
-        );
-
-        error.status = 400;
-        throw error;
-    }
-
-    return fix(value);
-}
-
 // ==========================================
-// GET EMPLOYEE SALARY PROFILE
+// GET EMPLOYEE PROFILE
 // ==========================================
 
 async function getProfileByEmpId(empId) {
 
     try {
 
-        const employee = await Employee
-            .findOne({ empId })
-            .select("_id empId")
-            .lean();
+        const employee = await Employee.findOne({
+            empId
+        }).select("_id").lean();
 
-        if (!employee) return null;
+        if (!employee) {
+            return null;
+        }
 
         let profile = await Profile.findOne({
             users: employee._id
         });
 
         if (!profile) {
+
             profile = await Profile.findOne({
                 user: empId
             });
         }
 
         if (!profile) {
+
             profile = await Profile.findOne({
                 user: employee._id
             });
@@ -121,77 +116,86 @@ router.get("/list", async (req, res) => {
 
     try {
 
-        const payrolls = await Payroll
-            .find()
+        const payrolls = await Payroll.find()
             .sort({ createdAt: -1 })
             .lean();
 
-        const employees = await Employee
-            .find()
+        const employees = await Employee.find()
             .select("empId name")
             .lean();
 
-        const employeeMap = employees.reduce(
-            (acc, emp) => {
-
-                acc[emp.empId] = emp.name;
-
-                return acc;
-
-            }, {}
+        const employeeMap = new Map(
+            employees.map(emp => [
+                emp.empId,
+                emp.name
+            ])
         );
 
-        const data = payrolls.map((p) => ({
+        const data = payrolls.map(p => ({
 
             _id: p._id,
 
             empId: p.empId,
 
-            name: employeeMap[p.empId] || "Unknown",
+            name:
+                employeeMap.get(p.empId) ||
+                "Unknown",
 
             month: p.month,
 
-            totalOfficeDays: p.totalOfficeDays || 0,
+            totalOfficeDays:
+                p.totalOfficeDays ?? 0,
 
-            presentDays: p.presentDays || 0,
+            presentDays:
+                p.presentDays ?? 0,
 
-            leaveDays: p.leaveDays || 0,
+            leaveDays:
+                p.leaveDays ?? 0,
 
-            absentDays: p.absentDays || 0,
+            absentDays:
+                p.absentDays ?? 0,
 
             holidayDays:
-                p.holidayDays ||
-                p.restDays ||
-                p.weekOffDays ||
+                p.holidayDays ??
+                p.restDays ??
+                p.weekOffDays ??
                 0,
 
-            sundayDays: p.sundayDays || 0,
+            sundayDays:
+                p.sundayDays ?? 0,
 
-            overtimeHours:
-                p.overtimeHours || p.otHours || 0,
+            salary:
+                p.salary ?? 0,
 
-            overtimeAmount:
-                p.overtimeAmount || p.otAmount || 0,
-
-            salary: p.salary || 0,
+            dailySalary:
+                p.dailySalary ?? 0,
 
             perDayCost:
-                p.dailySalary || p.perDayCost || 0,
+                p.perDayCost ??
+                p.dailySalary ??
+                0,
 
-            payableDays: p.payableDays ?? (
-                (p.presentDays || 0) +
-                (p.leaveDays || 0) +
-                (p.holidayDays || 0)
-            ),
+            hourlyRate:
+                p.hourlyRate ?? 0,
 
-            grossSalary:
-                p.grossSalary ?? p.gross ?? 0,
+            payableDays:
+                p.payableDays ??
+                (
+                    (p.presentDays || 0) +
+                    (p.leaveDays || 0) +
+                    (p.holidayDays || 0) +
+                    (p.sundayDays || 0)
+                ),
 
-            advance: p.advance || 0,
+            overtimeHours:
+                p.overtimeHours ??
+                p.otHours ??
+                0,
 
-            food: p.food || 0,
-
-            stay: p.stay || 0,
+            overtimeAmount:
+                p.overtimeAmount ??
+                p.otAmount ??
+                0,
 
             // EMPLOYEE DEDUCTIONS
 
@@ -203,26 +207,43 @@ router.get("/list", async (req, res) => {
 
             // EMPLOYER CONTRIBUTIONS
 
-            employerPf: p.employerPf ?? 0,
+            employerPf:
+                p.employerPf ?? 0,
 
-            employerEsi: p.employerEsi ?? 0,
+            employerEsi:
+                p.employerEsi ?? 0,
 
-            // ELIGIBLE WAGES
+            pfWages:
+                p.pfWages ?? 0,
 
-            pfWages: p.pfWages ?? 0,
+            esiWages:
+                p.esiWages ?? 0,
 
-            esiWages: p.esiWages ?? 0,
+            grossSalary:
+                p.grossSalary ??
+                p.gross ??
+                0,
 
-            // FINAL SALARY
+            advance:
+                p.advance ?? 0,
+
+            food:
+                p.food ?? 0,
+
+            stay:
+                p.stay ?? 0,
 
             totalDeductions:
-                p.totalDeductions ?? fix(
+                p.totalDeductions ??
+                fix(
                     (p.grossSalary ?? p.gross ?? 0) -
                     (p.netPayable ?? p.netPay ?? 0)
                 ),
 
             netPayable:
-                p.netPayable ?? p.netPay ?? 0,
+                p.netPayable ??
+                p.netPay ??
+                0,
 
             createdAt: p.createdAt,
 
@@ -267,13 +288,16 @@ router.get("/download/:month", async (req, res) => {
 
         const { month } = req.params;
 
-        if (!validMonth(month)) {
+        if (
+            !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)
+        ) {
 
             return res.status(400).json({
 
                 success: false,
 
-                message: "Month format must be YYYY-MM"
+                message:
+                    "Month format must be YYYY-MM"
 
             });
         }
@@ -283,22 +307,17 @@ router.get("/download/:month", async (req, res) => {
         const formattedMonth =
             `${monthNames[Number(m) - 1]}-${year}`;
 
-        const payrolls = await Payroll
-            .find({ month })
+        const payrolls = await Payroll.find({
+            month
+        }).lean();
+
+        const employees = await Employee.find()
+            .select("empId name")
             .lean();
 
-        const employees = await Employee
-            .find()
-            .select("empId name designation")
-            .lean();
-
-        const payrollMap = new Map();
-
-        payrolls.forEach((p) => {
-
-            payrollMap.set(p.empId, p);
-
-        });
+        const payrollMap = new Map(
+            payrolls.map(p => [p.empId, p])
+        );
 
         const workbook = new ExcelJS.Workbook();
 
@@ -308,73 +327,197 @@ router.get("/download/:month", async (req, res) => {
 
         worksheet.columns = [
 
-            { header: "Employee ID", key: "empId", width: 15 },
+            {
+                header: "Employee ID",
+                key: "empId",
+                width: 15
+            },
 
-            { header: "Employee Name", key: "name", width: 25 },
+            {
+                header: "Employee Name",
+                key: "name",
+                width: 25
+            },
 
-            { header: "Designation", key: "designation", width: 20 },
+            {
+                header: "Designation",
+                key: "designation",
+                width: 20
+            },
 
-            { header: "Company", key: "company", width: 20 },
+            {
+                header: "Company",
+                key: "company",
+                width: 20
+            },
 
-            { header: "Bank Name", key: "bankName", width: 20 },
+            {
+                header: "Bank Name",
+                key: "bankName",
+                width: 20
+            },
 
-            { header: "Account Number", key: "accountNumber", width: 25 },
+            {
+                header: "Account Number",
+                key: "accountNumber",
+                width: 25
+            },
 
-            { header: "IFSC Code", key: "ifsc", width: 15 },
+            {
+                header: "IFSC Code",
+                key: "ifsc",
+                width: 15
+            },
 
-            { header: "Salary", key: "salary", width: 15 },
+            {
+                header: "Monthly Salary",
+                key: "salary",
+                width: 18
+            },
 
-            { header: "Per Day", key: "perDayPayment", width: 15 },
+            {
+                header: "Per Day",
+                key: "dailySalary",
+                width: 15
+            },
 
-            { header: "Per Hour", key: "perHourPayment", width: 15 },
+            {
+                header: "Per Hour",
+                key: "hourlyRate",
+                width: 15
+            },
 
-            { header: "Days In Month", key: "daysInMonth", width: 15 },
+            {
+                header: "Days In Month",
+                key: "daysInMonth",
+                width: 15
+            },
 
-            { header: "Working Days", key: "workingDays", width: 15 },
+            {
+                header: "Working Days",
+                key: "workingDays",
+                width: 15
+            },
 
-            { header: "Non Working Paid", key: "nonWorkingPaidDays", width: 20 },
+            {
+                header: "Non Working Paid",
+                key: "nonWorkingPaidDays",
+                width: 20
+            },
 
-            { header: "Payable Days", key: "payableDays", width: 15 },
+            {
+                header: "Payable Days",
+                key: "payableDays",
+                width: 15
+            },
 
-            { header: "Present", key: "presentDays", width: 12 },
+            {
+                header: "Present",
+                key: "presentDays",
+                width: 12
+            },
 
-            { header: "Leave", key: "leaveDays", width: 12 },
+            {
+                header: "Leave",
+                key: "leaveDays",
+                width: 12
+            },
 
-            { header: "Absent", key: "absentDays", width: 12 },
+            {
+                header: "Absent",
+                key: "absentDays",
+                width: 12
+            },
 
-            { header: "Sunday", key: "sundayDays", width: 12 },
+            {
+                header: "Sunday",
+                key: "sundayDays",
+                width: 12
+            },
 
-            { header: "Holiday", key: "holidayDays", width: 12 },
+            {
+                header: "Holiday",
+                key: "holidayDays",
+                width: 12
+            },
 
-            { header: "Attendance Salary", key: "attendanceSalary", width: 20 },
+            {
+                header: "Attendance Salary",
+                key: "attendanceSalary",
+                width: 20
+            },
 
-            { header: "Food", key: "food", width: 12 },
+            {
+                header: "Food",
+                key: "food",
+                width: 15
+            },
 
-            { header: "Stay", key: "stay", width: 12 },
+            {
+                header: "Stay",
+                key: "stay",
+                width: 15
+            },
 
-            { header: "OT", key: "ot", width: 12 },
+            {
+                header: "Overtime",
+                key: "overtimeAmount",
+                width: 15
+            },
 
-            { header: "Gross Salary", key: "grossSalary", width: 18 },
+            {
+                header: "Gross Salary",
+                key: "grossSalary",
+                width: 18
+            },
 
-            { header: "Advance", key: "advance", width: 12 },
+            {
+                header: "Advance",
+                key: "advance",
+                width: 15
+            },
 
-            // STATUTORY DEDUCTIONS
+            {
+                header: "Employee PF",
+                key: "pf",
+                width: 15
+            },
 
-            { header: "PF", key: "pf", width: 15 },
+            {
+                header: "Employee ESI",
+                key: "esi",
+                width: 15
+            },
 
-            { header: "ESI", key: "esi", width: 15 },
+            {
+                header: "TDS",
+                key: "tds",
+                width: 15
+            },
 
-            { header: "TDS", key: "tds", width: 15 },
+            {
+                header: "Employer PF",
+                key: "employerPf",
+                width: 15
+            },
 
-            // EMPLOYER CONTRIBUTIONS
+            {
+                header: "Employer ESI",
+                key: "employerEsi",
+                width: 15
+            },
 
-            { header: "Employer PF", key: "employerPf", width: 18 },
+            {
+                header: "Total Deductions",
+                key: "totalDeductions",
+                width: 20
+            },
 
-            { header: "Employer ESI", key: "employerEsi", width: 18 },
-
-            { header: "Total Deductions", key: "totalDeductions", width: 20 },
-
-            { header: "Net Payable", key: "netPayable", width: 18 }
+            {
+                header: "Net Payable",
+                key: "netPayable",
+                width: 18
+            }
 
         ];
 
@@ -402,146 +545,137 @@ router.get("/download/:month", async (req, res) => {
 
         for (const emp of employees) {
 
-            const payroll =
+            const p =
                 payrollMap.get(emp.empId) || {};
 
-            const present =
-                Number(payroll.presentDays || 0);
+            const presentDays =
+                Number(p.presentDays || 0);
 
-            const leave =
-                Number(payroll.leaveDays || 0);
+            const leaveDays =
+                Number(p.leaveDays || 0);
 
-            const absent =
-                Number(payroll.absentDays || 0);
+            const absentDays =
+                Number(p.absentDays || 0);
 
-            const sunday =
-                Number(payroll.sundayDays || 0);
+            const sundayDays =
+                Number(p.sundayDays || 0);
 
-            const holiday =
-                Number(payroll.holidayDays || 0);
+            const holidayDays =
+                Number(p.holidayDays || 0);
 
             const grossSalary =
-                Number(payroll.grossSalary || 0);
+                Number(p.grossSalary || 0);
 
             const netPayable =
-                Number(payroll.netPayable || 0);
+                Number(p.netPayable || 0);
 
-            const advance =
-                Number(payroll.advance || 0);
-
-            const pf = Number(payroll.pf || 0);
-
-            const esi = Number(payroll.esi || 0);
-
-            const tds = Number(payroll.tds || 0);
-
-            const employerPf =
-                Number(payroll.employerPf || 0);
-
-            const employerEsi =
-                Number(payroll.employerEsi || 0);
-
-            const totalDeductions =
-                payroll.totalDeductions ??
-                fix(grossSalary - netPayable);
-
-            totals.grossSalary += grossSalary;
-
-            totals.advance += advance;
-
-            totals.pf += pf;
-
-            totals.esi += esi;
-
-            totals.tds += tds;
-
-            totals.employerPf += employerPf;
-
-            totals.employerEsi += employerEsi;
-
-            totals.totalDeductions += totalDeductions;
-
-            totals.netPayable += netPayable;
-
-            worksheet.addRow({
+            const row = {
 
                 empId: emp.empId,
 
                 name: emp.name,
 
                 designation:
-                    payroll.designation ||
-                    emp.designation ||
-                    "",
+                    p.designation || "",
 
-                company: payroll.companyName || "",
+                company:
+                    p.companyName || "",
 
-                bankName: payroll.bankName || "",
+                bankName:
+                    p.bankName || "",
 
                 accountNumber:
-                    payroll.accountNumber || "",
+                    p.accountNumber || "",
 
-                ifsc: payroll.ifscCode || "",
+                ifsc:
+                    p.ifscCode || "",
 
-                salary: payroll.salary || 0,
+                salary:
+                    Number(p.salary || 0),
 
-                perDayPayment:
-                    payroll.dailySalary || 0,
+                dailySalary:
+                    Number(p.dailySalary || 0),
 
-                perHourPayment:
-                    payroll.hourlyRate || 0,
+                hourlyRate:
+                    Number(p.hourlyRate || 0),
 
                 daysInMonth:
-                    payroll.daysInMonth || 0,
+                    Number(p.daysInMonth || 0),
 
-                workingDays: present + leave,
+                workingDays:
+                    presentDays + leaveDays,
 
-                nonWorkingPaidDays: sunday + holiday,
+                nonWorkingPaidDays:
+                    sundayDays + holidayDays,
 
                 payableDays:
-                    present + leave + sunday + holiday,
+                    p.payableDays ??
+                    (
+                        presentDays +
+                        leaveDays +
+                        sundayDays +
+                        holidayDays
+                    ),
 
-                presentDays: present,
+                presentDays,
 
-                leaveDays: leave,
+                leaveDays,
 
-                absentDays: absent,
+                absentDays,
 
-                sundayDays: sunday,
+                sundayDays,
 
-                holidayDays: holiday,
+                holidayDays,
 
                 attendanceSalary:
-                    payroll.attendanceSalary || 0,
+                    Number(p.attendanceSalary || 0),
 
-                food: payroll.food || 0,
+                food:
+                    Number(p.food || 0),
 
-                stay: payroll.stay || 0,
+                stay:
+                    Number(p.stay || 0),
 
-                ot: payroll.overtimeAmount || 0,
+                overtimeAmount:
+                    Number(p.overtimeAmount || 0),
 
                 grossSalary,
 
-                advance,
+                advance:
+                    Number(p.advance || 0),
 
-                pf,
+                pf:
+                    Number(p.pf || 0),
 
-                esi,
+                esi:
+                    Number(p.esi || 0),
 
-                tds,
+                tds:
+                    Number(p.tds || 0),
 
-                employerPf,
+                employerPf:
+                    Number(p.employerPf || 0),
 
-                employerEsi,
+                employerEsi:
+                    Number(p.employerEsi || 0),
 
-                totalDeductions,
+                totalDeductions:
+                    p.totalDeductions ??
+                    fix(grossSalary - netPayable),
 
                 netPayable
 
-            });
-        }
+            };
 
-        // EXCEL STYLING
+            for (const key of Object.keys(totals)) {
+
+                totals[key] += Number(
+                    row[key] || 0
+                );
+            }
+
+            worksheet.addRow(row);
+        }
 
         const headerRow = worksheet.getRow(1);
 
@@ -549,7 +683,9 @@ router.get("/download/:month", async (req, res) => {
 
             bold: true,
 
-            color: { argb: "FFFFFFFF" }
+            color: {
+                argb: "FFFFFFFF"
+            }
 
         };
 
@@ -559,7 +695,9 @@ router.get("/download/:month", async (req, res) => {
 
             pattern: "solid",
 
-            fgColor: { argb: "FF1F4E78" }
+            fgColor: {
+                argb: "FF1F4E78"
+            }
 
         };
 
@@ -571,7 +709,7 @@ router.get("/download/:month", async (req, res) => {
 
         };
 
-        headerRow.height = 28;
+        headerRow.height = 25;
 
         worksheet.views = [
 
@@ -593,28 +731,24 @@ router.get("/download/:month", async (req, res) => {
 
         };
 
+        for (const key of Object.keys(totals)) {
+
+            totals[key] = fix(totals[key]);
+
+            worksheet.getColumn(key).numFmt =
+                '#,##0.00';
+        }
+
         const totalRow = worksheet.addRow({
 
             name: "TOTAL",
 
-            ...Object.fromEntries(
-                Object.entries(totals).map(
-                    ([key, value]) => [key, fix(value)]
-                )
-            )
+            ...totals
 
         });
 
-        totalRow.font = { bold: true };
-
-        totalRow.fill = {
-
-            type: "pattern",
-
-            pattern: "solid",
-
-            fgColor: { argb: "FFE2E8F0" }
-
+        totalRow.font = {
+            bold: true
         };
 
         res.setHeader(
@@ -635,7 +769,7 @@ router.get("/download/:month", async (req, res) => {
 
         await workbook.xlsx.write(res);
 
-        res.end();
+        return res.end();
 
     } catch (error) {
 
@@ -644,18 +778,17 @@ router.get("/download/:month", async (req, res) => {
             error.message
         );
 
-        if (!res.headersSent) {
-
-            return res.status(500).json({
-
-                success: false,
-
-                message: "Failed to generate payroll"
-
-            });
+        if (res.headersSent) {
+            return res.end();
         }
 
-        res.end();
+        return res.status(500).json({
+
+            success: false,
+
+            message: "Failed to generate payroll"
+
+        });
     }
 });
 
@@ -667,16 +800,25 @@ async function createOrPreview(req, res) {
 
     try {
 
-        const empId = req.params.empId.trim();
+        const empId = String(
+            req.params.empId || ""
+        ).trim();
 
-        const employee = await Employee
-            .findOne({ empId })
-            .select("_id empId name designation")
-            .lean();
+        // ==========================
+        // EMPLOYEE VALIDATION
+        // ==========================
+
+        const employee = await Employee.findOne({
+            empId
+        }).select(
+            "_id empId name designation"
+        ).lean();
 
         if (!employee) {
 
             return res.status(400).json({
+
+                success: false,
 
                 message: "Employee not found"
 
@@ -686,7 +828,11 @@ async function createOrPreview(req, res) {
         const profile =
             await getProfileByEmpId(empId);
 
-        let {
+        // ==========================
+        // REQUEST BODY
+        // ==========================
+
+        const {
 
             month,
 
@@ -698,21 +844,34 @@ async function createOrPreview(req, res) {
 
             salary: bodySalary,
 
-            advance = 0,
+            advance: bodyAdvance = 0,
 
             food = 0,
 
             stay = 0,
 
-            overtimeHours = 0
+            overtimeHours: bodyOvertime = 0
 
         } = req.body;
 
-        if (!validMonth(month)) {
+        // ==========================
+        // MONTH VALIDATION
+        // ==========================
+
+        if (
+
+            typeof month !== "string" ||
+
+            !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)
+
+        ) {
 
             return res.status(400).json({
 
-                message: "Month format must be YYYY-MM"
+                success: false,
+
+                message:
+                    "Valid payroll month is required"
 
             });
         }
@@ -720,38 +879,111 @@ async function createOrPreview(req, res) {
         const [year, monthNumber] =
             month.split("-").map(Number);
 
-        const prefix =
-            `${year}-${String(monthNumber).padStart(2, "0")}`;
+        const prefix = month;
+
+        // ==========================
+        // SALARY VALIDATION
+        // ==========================
 
         const salary = deductionAmount(
-            bodySalary ?? profile?.slry ?? 0,
+
+            bodySalary ??
+            profile?.slry ??
+            0,
+
             "Salary"
+
         );
 
         if (salary <= 0) {
 
             return res.status(400).json({
 
-                message: "Salary must be greater than zero"
+                success: false,
+
+                message:
+                    "Salary must be greater than zero"
 
             });
         }
 
-        const daysInMonth =
-            new Date(year, monthNumber, 0).getDate();
+        const advance = deductionAmount(
 
-        let finalPresentDays =
-            deductionAmount(presentDays, "Present days");
+            bodyAdvance,
 
-        let finalAbsentDays =
-            deductionAmount(absentDays, "Absent days");
+            "Advance"
 
-        let finalLeaveDays =
-            deductionAmount(leaveDays, "Leave days");
+        );
 
-        // ==========================================
-        // FETCH ATTENDANCE SUMMARY
-        // ==========================================
+        const foodRate = deductionAmount(
+
+            food,
+
+            "Food"
+
+        );
+
+        const stayAmount = deductionAmount(
+
+            stay,
+
+            "Stay"
+
+        );
+
+        const overtimeHours = deductionAmount(
+
+            bodyOvertime,
+
+            "Overtime hours"
+
+        );
+
+        // ==========================
+        // MONTH DAYS
+        // ==========================
+
+        const daysInMonth = new Date(
+
+            year,
+
+            monthNumber,
+
+            0
+
+        ).getDate();
+
+        // ==========================
+        // ATTENDANCE DAYS
+        // ==========================
+
+        let finalPresentDays = deductionAmount(
+
+            presentDays,
+
+            "Present days"
+
+        );
+
+        let finalAbsentDays = deductionAmount(
+
+            absentDays,
+
+            "Absent days"
+
+        );
+
+        let finalLeaveDays = deductionAmount(
+
+            leaveDays,
+
+            "Leave days"
+
+        );
+
+        // ==========================
+        // FETCH MONTHLY SUMMARY
+        // ==========================
 
         if (
 
@@ -770,46 +1002,76 @@ async function createOrPreview(req, res) {
 
                     month: prefix
 
-                });
+                }).lean();
 
             if (summary) {
 
-                finalPresentDays =
-                    Number(summary.present || 0);
+                finalPresentDays = deductionAmount(
+                    summary.present,
+                    "Present days"
+                );
 
-                finalAbsentDays =
-                    Number(summary.absent || 0);
+                finalAbsentDays = deductionAmount(
+                    summary.absent,
+                    "Absent days"
+                );
 
-                finalLeaveDays =
-                    Number(summary.leave || 0);
-
+                finalLeaveDays = deductionAmount(
+                    summary.leave,
+                    "Leave days"
+                );
             }
         }
 
-        // ==========================================
+        if (
+
+            finalPresentDays +
+
+            finalAbsentDays +
+
+            finalLeaveDays >
+
+            daysInMonth
+
+        ) {
+
+            return res.status(400).json({
+
+                success: false,
+
+                message:
+                    "Attendance days exceed days in month"
+
+            });
+        }
+
+        // ==========================
         // SUNDAY CALCULATION
-        // ==========================================
+        // ==========================
 
         let sundayDays = 0;
 
         for (let i = 1; i <= daysInMonth; i++) {
 
             const date = new Date(
+
                 year,
+
                 monthNumber - 1,
+
                 i
+
             );
 
             if (date.getDay() === 0) {
 
                 sundayDays++;
-
             }
         }
 
-        // ==========================================
-        // HOLIDAY CALCULATION
-        // ==========================================
+        // ==========================
+        // HOLIDAYS FROM DATABASE
+        // ==========================
 
         const holidayDays =
             await Holiday.countDocuments({
@@ -818,92 +1080,102 @@ async function createOrPreview(req, res) {
 
             });
 
-        // ==========================================
+        // ==========================
         // DAYS CALCULATION
-        // ==========================================
+        // ==========================
 
         const workingDays =
-            finalPresentDays + finalLeaveDays;
+
+            finalPresentDays +
+
+            finalLeaveDays;
 
         const nonWorkingPaidDays =
-            sundayDays + holidayDays;
+
+            sundayDays +
+
+            holidayDays;
 
         const payableDays =
+
             finalPresentDays +
+
             finalLeaveDays +
+
             sundayDays +
+
             holidayDays;
 
         const totalOfficeDays =
-            daysInMonth - sundayDays - holidayDays;
 
-        if (
-            ![
-                finalPresentDays,
-                finalAbsentDays,
-                finalLeaveDays
-            ].every(n => Number.isFinite(n) && n >= 0) ||
-            totalOfficeDays < 0 ||
-            finalPresentDays +
-            finalAbsentDays +
-            finalLeaveDays > totalOfficeDays
-        ) {
+            daysInMonth -
+
+            sundayDays -
+
+            holidayDays;
+
+        if (totalOfficeDays <= 0) {
 
             return res.status(400).json({
 
-                message: "Invalid attendance day counts"
+                success: false,
+
+                message: "Invalid office days"
 
             });
         }
 
-        // ==========================================
-        // EXISTING SALARY CALCULATION
-        // ==========================================
+        // ==========================
+        // EXISTING SALARY LOGIC
+        // ==========================
 
         const dailySalary = fix(
+
             salary / daysInMonth
+
         );
 
         const hourlyRate = fix(
+
             dailySalary / 8
+
         );
 
         const attendanceSalary = fix(
-            finalPresentDays * dailySalary
+
+            finalPresentDays *
+
+            dailySalary
+
         );
 
         const sundayHolidaySalary = fix(
+
             (sundayDays + holidayDays) *
+
             dailySalary
-        );
 
-        food = deductionAmount(food, "Food");
-
-        stay = deductionAmount(stay, "Stay");
-
-        overtimeHours = deductionAmount(
-            overtimeHours,
-            "Overtime hours"
-        );
-
-        advance = deductionAmount(
-            advance,
-            "Advance"
         );
 
         const foodAmount = fix(
-            food * finalPresentDays
-        );
 
-        const stayAmount = fix(stay);
+            foodRate *
+
+            finalPresentDays
+
+        );
 
         const overtimeAmount = fix(
-            overtimeHours * hourlyRate
+
+            overtimeHours *
+
+            hourlyRate
+
         );
 
-        // ==========================================
+        // ==========================
         // GROSS SALARY
-        // ==========================================
+        // ==========================
 
         const grossSalary = fix(
 
@@ -919,16 +1191,15 @@ async function createOrPreview(req, res) {
 
         );
 
-        // ==========================================
-        // AUTOMATIC PF, ESI AND TDS
-        // ==========================================
+        // ======================================
+        // AUTOMATIC PF, ESI AND TDS ESTIMATION
+        // NO STATUTORY CONFIG DATABASE REQUIRED
+        // ======================================
 
         const statutory =
             await calculateStatutory({
 
-                empId,
-
-                month: prefix,
+                salary,
 
                 base:
                     attendanceSalary +
@@ -938,7 +1209,9 @@ async function createOrPreview(req, res) {
 
                 stay: stayAmount,
 
-                overtime: overtimeAmount
+                overtime: overtimeAmount,
+
+                payableDays
 
             });
 
@@ -960,9 +1233,9 @@ async function createOrPreview(req, res) {
 
         } = statutory;
 
-        // ==========================================
+        // ==========================
         // TOTAL DEDUCTIONS
-        // ==========================================
+        // ==========================
 
         const totalDeductions = fix(
 
@@ -980,46 +1253,136 @@ async function createOrPreview(req, res) {
 
             !Number.isFinite(grossSalary) ||
 
+            !Number.isFinite(totalDeductions) ||
+
             totalDeductions > grossSalary
 
         ) {
 
             return res.status(400).json({
 
+                success: false,
+
                 message:
-                    "Invalid gross salary or deductions exceed gross salary"
+                    "Total deductions exceed gross salary"
 
             });
         }
 
-        // ==========================================
-        // FINAL NET PAYABLE
-        // ==========================================
+        // ==========================
+        // NET PAYABLE
+        // ==========================
 
         const netPayable = fix(
 
-            grossSalary - totalDeductions
+            grossSalary -
+
+            totalDeductions
 
         );
 
-        // ==========================================
+        // ==========================
+        // PAYROLL PREVIEW
+        // NO DATABASE SAVE
+        // ==========================
+
+        if (req.path.startsWith("/preview/")) {
+
+            return res.status(200).json({
+
+                success: true,
+
+                calculationMode: "estimate",
+
+                payroll: {
+
+                    empId,
+
+                    name: employee.name,
+
+                    month: prefix,
+
+                    salary,
+
+                    grossSalary,
+
+                    pf,
+
+                    esi,
+
+                    tds,
+
+                    employerPf,
+
+                    employerEsi,
+
+                    pfWages,
+
+                    esiWages,
+
+                    advance,
+
+                    totalDeductions,
+
+                    netPayable
+
+                }
+
+            });
+        }
+
+        // ==========================
+        // DUPLICATE PAYROLL CHECK
+        // ==========================
+
+        const existingPayroll =
+            await Payroll.exists({
+
+                empId,
+
+                month: prefix
+
+            });
+
+        if (existingPayroll) {
+
+            return res.status(409).json({
+
+                success: false,
+
+                message:
+                    "Payroll already exists for this employee and month"
+
+            });
+        }
+
+        // ==========================
         // BANK DETAILS
-        // ==========================================
+        // ==========================
 
         const bankName =
-            profile?.userAccount?.bank_name || "";
+
+            profile?.userAccount?.bank_name ||
+
+            "";
 
         const accountNumber =
-            profile?.userAccount?.account_number || "";
+
+            profile?.userAccount?.account_number ||
+
+            "";
 
         const ifscCode =
-            profile?.userAccount?.Ifsc_code || "";
 
-        // ==========================================
-        // PAYROLL DATA
-        // ==========================================
+            profile?.userAccount?.Ifsc_code ||
 
-        const payrollData = {
+            "";
+
+        // ==========================
+        // SAVE PAYROLL
+        // ==========================
+
+        const payroll = new Payroll({
 
             empId,
 
@@ -1067,11 +1430,15 @@ async function createOrPreview(req, res) {
 
             grossSalary,
 
+            // EMPLOYEE DEDUCTIONS
+
             pf,
 
             esi,
 
             tds,
+
+            // EMPLOYER CONTRIBUTIONS
 
             employerPf,
 
@@ -1091,56 +1458,10 @@ async function createOrPreview(req, res) {
 
             ifscCode,
 
-            designation: employee.designation || ""
+            designation:
+                employee.designation || ""
 
-        };
-
-        // ==========================================
-        // PREVIEW WITHOUT DATABASE SAVE
-        // ==========================================
-
-        if (req.path.startsWith("/preview/")) {
-
-            return res.status(200).json({
-
-                success: true,
-
-                message: "Payroll calculated successfully",
-
-                payroll: {
-
-                    grossSalary,
-
-                    pf,
-
-                    esi,
-
-                    tds,
-
-                    employerPf,
-
-                    employerEsi,
-
-                    pfWages,
-
-                    esiWages,
-
-                    advance,
-
-                    totalDeductions,
-
-                    netPayable
-
-                }
-
-            });
-        }
-
-        // ==========================================
-        // SAVE PAYROLL
-        // ==========================================
-
-        const payroll = new Payroll(payrollData);
+        });
 
         await payroll.save();
 
@@ -1148,7 +1469,10 @@ async function createOrPreview(req, res) {
 
             success: true,
 
-            message: "Payroll created successfully",
+            calculationMode: "estimate",
+
+            message:
+                "Payroll created successfully",
 
             payroll
 
@@ -1157,8 +1481,11 @@ async function createOrPreview(req, res) {
     } catch (error) {
 
         console.error(
+
             "Payroll Calculation Error:",
+
             error.message
+
         );
 
         if (error.code === 11000) {
@@ -1173,7 +1500,13 @@ async function createOrPreview(req, res) {
             });
         }
 
-        if (error.status === 400) {
+        if (
+
+            error.status === 400 ||
+
+            error.name === "ValidationError"
+
+        ) {
 
             return res.status(400).json({
 
@@ -1188,28 +1521,36 @@ async function createOrPreview(req, res) {
 
             success: false,
 
-            message: "Failed to calculate payroll"
+            message:
+                "Failed to calculate payroll"
 
         });
     }
 }
 
 // ==========================================
-// PAYROLL PREVIEW API
+// PREVIEW PAYROLL API
 // ==========================================
 
 router.post(
+
     "/preview/:empId",
+
     createOrPreview
+
 );
 
 // ==========================================
 // CREATE PAYROLL API
+// EXISTING ENDPOINT RETAINED
 // ==========================================
 
 router.post(
+
     "/create-aproll/:empId",
+
     createOrPreview
+
 );
 
 // ==========================================
@@ -1220,12 +1561,19 @@ router.get("/payroll/:empId", async (req, res) => {
 
     try {
 
-        const empId = req.params.empId.trim();
+        const empId = String(
+            req.params.empId
+        ).trim();
 
-        const payrolls = await Payroll
-            .find({ empId })
-            .sort({ month: -1 })
-            .lean();
+        const payrolls = await Payroll.find({
+
+            empId
+
+        }).sort({
+
+            month: -1
+
+        }).lean();
 
         if (!payrolls.length) {
 
@@ -1233,23 +1581,80 @@ router.get("/payroll/:empId", async (req, res) => {
 
                 success: false,
 
-                message: `No payroll found for ${empId}`
+                message:
+                    `No payroll found for ${empId}`
 
             });
         }
 
-        const sum = (key) => fix(
+        const totals = payrolls.reduce(
 
-            payrolls.reduce(
+            (sum, item) => {
 
-                (total, item) =>
-                    total + Number(item[key] || 0),
+                sum.totalGrossSalary +=
+                    Number(item.grossSalary || 0);
 
-                0
+                sum.totalNetPayable +=
+                    Number(item.netPayable || 0);
 
-            )
+                sum.totalOvertime +=
+                    Number(item.overtimeAmount || 0);
+
+                sum.totalPF +=
+                    Number(item.pf || 0);
+
+                sum.totalESI +=
+                    Number(item.esi || 0);
+
+                sum.totalTDS +=
+                    Number(item.tds || 0);
+
+                sum.totalEmployerPF +=
+                    Number(item.employerPf || 0);
+
+                sum.totalEmployerESI +=
+                    Number(item.employerEsi || 0);
+
+                sum.totalDeductions +=
+                    Number(
+                        item.totalDeductions ??
+                        (
+                            Number(item.grossSalary || 0) -
+                            Number(item.netPayable || 0)
+                        )
+                    );
+
+                return sum;
+            },
+
+            {
+
+                totalGrossSalary: 0,
+
+                totalNetPayable: 0,
+
+                totalOvertime: 0,
+
+                totalPF: 0,
+
+                totalESI: 0,
+
+                totalTDS: 0,
+
+                totalEmployerPF: 0,
+
+                totalEmployerESI: 0,
+
+                totalDeductions: 0
+
+            }
 
         );
+
+        for (const key of Object.keys(totals)) {
+
+            totals[key] = fix(totals[key]);
+        }
 
         return res.status(200).json({
 
@@ -1261,23 +1666,7 @@ router.get("/payroll/:empId", async (req, res) => {
 
                 totalPayrolls: payrolls.length,
 
-                totalGrossSalary: sum("grossSalary"),
-
-                totalOvertime: sum("overtimeAmount"),
-
-                totalPF: sum("pf"),
-
-                totalESI: sum("esi"),
-
-                totalTDS: sum("tds"),
-
-                totalEmployerPF: sum("employerPf"),
-
-                totalEmployerESI: sum("employerEsi"),
-
-                totalDeductions: sum("totalDeductions"),
-
-                totalNetPayable: sum("netPayable")
+                ...totals
 
             },
 
@@ -1288,8 +1677,11 @@ router.get("/payroll/:empId", async (req, res) => {
     } catch (error) {
 
         console.error(
+
             "Payroll Fetch Error:",
+
             error.message
+
         );
 
         return res.status(500).json({
@@ -1310,20 +1702,23 @@ router.put("/:id/payroll", async (req, res) => {
 
     try {
 
-        const existing = await Payroll.findById(
-            req.params.id
-        );
+        const existing =
+            await Payroll.findById(req.params.id);
 
         if (!existing) {
 
             return res.status(404).json({
+
+                success: false,
 
                 message: "Payroll not found"
 
             });
         }
 
-        const changes = {};
+        // ==========================
+        // ALLOWED EDITABLE FIELDS
+        // ==========================
 
         const allowed = [
 
@@ -1343,13 +1738,18 @@ router.put("/:id/payroll", async (req, res) => {
 
         ];
 
+        const changes = {};
+
         for (const field of allowed) {
 
             if (
 
                 Object.prototype.hasOwnProperty.call(
+
                     req.body,
+
                     field
+
                 )
 
             ) {
@@ -1372,6 +1772,22 @@ router.put("/:id/payroll", async (req, res) => {
 
         };
 
+        if (Number(merged.salary) <= 0) {
+
+            return res.status(400).json({
+
+                success: false,
+
+                message:
+                    "Salary must be greater than zero"
+
+            });
+        }
+
+        // ==========================
+        // CHECK EARNINGS CHANGES
+        // ==========================
+
         const earningsChanged = [
 
             "salary",
@@ -1386,27 +1802,47 @@ router.put("/:id/payroll", async (req, res) => {
 
             "food"
 
-        ].some(
+        ].some(field =>
 
-            key => Object.prototype.hasOwnProperty.call(
+            Object.prototype.hasOwnProperty.call(
+
                 req.body,
-                key
+
+                field
+
             )
 
         );
 
-        let grossSalary =
-            Number(existing.grossSalary || 0);
+        let grossSalary = Number(
+
+            existing.grossSalary || 0
+
+        );
 
         let foodDeduction = 0;
 
+        let payableDays = Number(
+
+            existing.payableDays || 0
+
+        );
+
+        // ==========================
+        // RETAIN EXISTING UPDATE LOGIC
+        // ==========================
+
         if (earningsChanged) {
 
-            // EXISTING UPDATE SALARY LOGIC
+            if (
 
-            if (merged.totalOfficeDays <= 0) {
+                Number(merged.totalOfficeDays) <= 0
+
+            ) {
 
                 return res.status(400).json({
+
+                    success: false,
 
                     message:
                         "Total office days must be positive"
@@ -1417,27 +1853,60 @@ router.put("/:id/payroll", async (req, res) => {
             const paidLeaveDays = deductionAmount(
 
                 req.body.paidLeaveDays ??
-                merged.leaveDays,
+
+                merged.leaveDays ??
+
+                0,
 
                 "Paid leave days"
 
             );
 
+            payableDays =
+
+                Number(merged.presentDays || 0) +
+
+                paidLeaveDays;
+
+            if (
+
+                payableDays >
+
+                Number(merged.totalOfficeDays)
+
+            ) {
+
+                return res.status(400).json({
+
+                    success: false,
+
+                    message:
+                        "Payable days exceed office days"
+
+                });
+            }
+
             grossSalary = fix(
 
-                merged.salary /
-                merged.totalOfficeDays *
+                (
 
-                (merged.presentDays + paidLeaveDays)
+                    Number(merged.salary) /
+
+                    Number(merged.totalOfficeDays)
+
+                ) *
+
+                payableDays
 
             );
 
-            foodDeduction =
-                Number(merged.food || 0);
+            foodDeduction = Number(
+
+                merged.food || 0
+
+            );
 
         } else {
-
-            // RETAIN EXISTING NON-STATUTORY DEDUCTIONS
 
             foodDeduction = Math.max(
 
@@ -1462,14 +1931,14 @@ router.put("/:id/payroll", async (req, res) => {
             );
         }
 
-        // RECALCULATE STATUTORY DEDUCTIONS
+        // ======================================
+        // AUTOMATIC PF, ESI AND TDS RECALCULATION
+        // ======================================
 
         const statutory =
             await calculateStatutory({
 
-                empId: existing.empId,
-
-                month: existing.month,
+                salary: Number(merged.salary),
 
                 base: earningsChanged
 
@@ -1485,7 +1954,9 @@ router.put("/:id/payroll", async (req, res) => {
 
                         Number(existing.stay || 0) -
 
-                        Number(existing.overtimeAmount || 0)
+                        Number(
+                            existing.overtimeAmount || 0
+                        )
 
                     ),
 
@@ -1505,13 +1976,35 @@ router.put("/:id/payroll", async (req, res) => {
 
                     ? 0
 
-                    : Number(existing.overtimeAmount || 0),
+                    : Number(
+                        existing.overtimeAmount || 0
+                    ),
 
-                excludeId: existing._id
+                payableDays
 
             });
 
-        const { pf, esi, tds } = statutory;
+        const {
+
+            pf,
+
+            esi,
+
+            tds,
+
+            employerPf,
+
+            employerEsi,
+
+            pfWages,
+
+            esiWages
+
+        } = statutory;
+
+        // ==========================
+        // TOTAL DEDUCTIONS
+        // ==========================
 
         const totalDeductions = fix(
 
@@ -1531,23 +2024,33 @@ router.put("/:id/payroll", async (req, res) => {
 
             !Number.isFinite(grossSalary) ||
 
+            !Number.isFinite(totalDeductions) ||
+
             totalDeductions > grossSalary
 
         ) {
 
             return res.status(400).json({
 
+                success: false,
+
                 message:
-                    "Invalid gross salary or deductions exceed gross salary"
+                    "Deductions exceed gross salary"
 
             });
         }
 
         const netPayable = fix(
 
-            grossSalary - totalDeductions
+            grossSalary -
+
+            totalDeductions
 
         );
+
+        // ==========================
+        // UPDATE DATABASE
+        // ==========================
 
         const updated =
             await Payroll.findByIdAndUpdate(
@@ -1560,7 +2063,21 @@ router.put("/:id/payroll", async (req, res) => {
 
                     grossSalary,
 
-                    ...statutory,
+                    payableDays,
+
+                    pf,
+
+                    esi,
+
+                    tds,
+
+                    employerPf,
+
+                    employerEsi,
+
+                    pfWages,
+
+                    esiWages,
 
                     totalDeductions,
 
@@ -1582,7 +2099,10 @@ router.put("/:id/payroll", async (req, res) => {
 
             success: true,
 
-            message: "Payroll updated successfully",
+            calculationMode: "estimate",
+
+            message:
+                "Payroll updated successfully",
 
             updated
 
@@ -1591,21 +2111,37 @@ router.put("/:id/payroll", async (req, res) => {
     } catch (error) {
 
         console.error(
+
             "Payroll Update Error:",
+
             error.message
+
         );
 
-        return res.status(
-            error.status === 400 ? 400 : 500
-        ).json({
+        if (
+
+            error.status === 400 ||
+
+            error.name === "ValidationError" ||
+
+            error.name === "CastError"
+
+        ) {
+
+            return res.status(400).json({
+
+                success: false,
+
+                message: error.message
+
+            });
+        }
+
+        return res.status(500).json({
 
             success: false,
 
-            message: error.status === 400
-
-                ? error.message
-
-                : "Error updating payroll"
+            message: "Error updating payroll"
 
         });
     }
@@ -1619,7 +2155,11 @@ router.delete("/emp/:empId/:month", async (req, res) => {
 
     try {
 
-        const { empId, month } = req.params;
+        const empId = String(
+            req.params.empId
+        ).trim();
+
+        const { month } = req.params;
 
         const deleted =
             await Payroll.findOneAndDelete({
@@ -1646,13 +2186,22 @@ router.delete("/emp/:empId/:month", async (req, res) => {
 
             success: true,
 
-            message: "Payroll deleted successfully",
+            message:
+                `Payroll for ${empId} (${month}) deleted`,
 
             deleted
 
         });
 
     } catch (error) {
+
+        console.error(
+
+            "Payroll Delete Error:",
+
+            error.message
+
+        );
 
         return res.status(500).json({
 
@@ -1663,5 +2212,9 @@ router.delete("/emp/:empId/:month", async (req, res) => {
         });
     }
 });
+
+// ==========================================
+// EXPORT ROUTER
+// ==========================================
 
 module.exports = router;
