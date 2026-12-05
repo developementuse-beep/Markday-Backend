@@ -1,98 +1,422 @@
-const Config = require(
-    "../model/PayrollStatutoryConfig"
-);
+// ==========================================
+// AUTOMATIC PAYROLL CALCULATOR
+// ==========================================
 
-const Payroll = require("../model/payroll");
+// SALARY-BASED ESTIMATION SETTINGS
+// Verify these assumptions before actual payroll payment.
+
+const SETTINGS = {
+
+    // ASSUMED BASIC SALARY
+
+    BASIC_SALARY_PERCENTAGE: 0.50,
+
+    // PF SETTINGS
+
+    PF_EMPLOYEE_RATE: 0.12,
+
+    PF_EMPLOYER_RATE: 0.12,
+
+    PF_WAGE_LIMIT: 15000,
+
+    // ESI SETTINGS
+
+    ESI_SALARY_LIMIT: 21000,
+
+    ESI_EMPLOYEE_RATE: 0.0075,
+
+    ESI_EMPLOYER_RATE: 0.0325,
+
+    ESI_DAILY_WAGE_EXEMPTION: 176,
+
+    // TDS ESTIMATION SETTINGS
+
+    STANDARD_DEDUCTION: 75000,
+
+    TAX_REBATE_LIMIT: 1200000,
+
+    CESS_RATE: 0.04
+
+};
 
 // ==========================================
 // HELPER FUNCTIONS
 // ==========================================
 
-const round = (n) =>
-    Math.round(
-        (Number(n) + Number.EPSILON) * 100
-    ) / 100;
+const round = (value) =>
+    Number(Number(value).toFixed(2));
 
-function fail(message) {
+function validateAmount(value, field) {
 
-    const error = new Error(message);
+    const amount = Number(value ?? 0);
 
-    error.status = 400;
+    if (
+        !Number.isFinite(amount) ||
+        amount < 0
+    ) {
 
-    throw error;
+        const error = new Error(
+            `${field} must be a valid non-negative number`
+        );
+
+        error.status = 400;
+
+        throw error;
+    }
+
+    return amount;
 }
 
 // ==========================================
-// FINANCIAL YEAR
+// PF CALCULATION
 // ==========================================
 
-function getFinancialYear(month) {
+function calculatePF(earnedBaseSalary) {
 
-    const [year, monthNumber] =
-        month.split("-").map(Number);
+    // ASSUMED BASIC SALARY = 50% OF EARNED BASE
 
-    const startYear =
-        monthNumber >= 4
-            ? year
-            : year - 1;
+    const basicSalary = round(
+
+        earnedBaseSalary *
+        SETTINGS.BASIC_SALARY_PERCENTAGE
+
+    );
+
+    // ASSUMED PF WAGE CEILING
+
+    const pfWages = Math.min(
+
+        basicSalary,
+
+        SETTINGS.PF_WAGE_LIMIT
+
+    );
+
+    // EMPLOYEE PF
+
+    const pf = Math.round(
+
+        pfWages *
+        SETTINGS.PF_EMPLOYEE_RATE
+
+    );
+
+    // EMPLOYER PF
+
+    const employerPf = Math.round(
+
+        pfWages *
+        SETTINGS.PF_EMPLOYER_RATE
+
+    );
 
     return {
-        financialYear:
-            `${startYear}-${startYear + 1}`,
 
-        financialYearStart:
-            `${startYear}-04`,
+        basicSalary,
 
-        remainingMonths:
-            monthNumber >= 4
-                ? 16 - monthNumber
-                : 4 - monthNumber
+        pfWages,
+
+        pf,
+
+        employerPf
+
     };
 }
 
 // ==========================================
-// GET EMPLOYEE CONFIGURATION
+// ESI CALCULATION
 // ==========================================
 
-async function getEmployeeConfig(empId, month) {
+function calculateESI({
 
-    // EXACT MONTH CONFIGURATION NOT REQUIRED
+    monthlySalary,
 
-    const config = await Config.findOne({
+    earnedWages,
 
-        empId: empId.trim(),
+    payableDays
 
-        month: {
-            $lte: month
-        }
+}) {
 
-    }).sort({
+    // ESTIMATED ESI ELIGIBILITY
 
-        month: -1
+    const esiApplicable =
 
-    });
+        monthlySalary <= SETTINGS.ESI_SALARY_LIMIT;
 
-    if (!config) {
+    if (!esiApplicable) {
 
-        fail(
-            "Initial PF, ESI and TDS setup is required for this employee."
-        );
+        return {
+
+            esiApplicable: false,
+
+            esiWages: 0,
+
+            esi: 0,
+
+            employerEsi: 0
+
+        };
     }
 
-    await config.validate();
+    // ESTIMATED AVERAGE DAILY WAGES
 
-    return config;
+    const averageDailyWages =
+
+        payableDays > 0
+
+            ? earnedWages / payableDays
+
+            : null;
+
+    // EMPLOYEE CONTRIBUTION EXEMPTION
+
+    const employeeExempt =
+
+        averageDailyWages !== null &&
+
+        averageDailyWages <=
+        SETTINGS.ESI_DAILY_WAGE_EXEMPTION;
+
+    // EMPLOYEE ESI
+
+    const esi = employeeExempt
+
+        ? 0
+
+        : Math.ceil(
+
+            round(
+                earnedWages *
+                SETTINGS.ESI_EMPLOYEE_RATE
+            )
+
+        );
+
+    // EMPLOYER ESI
+
+    const employerEsi = Math.ceil(
+
+        round(
+            earnedWages *
+            SETTINGS.ESI_EMPLOYER_RATE
+        )
+
+    );
+
+    return {
+
+        esiApplicable,
+
+        esiWages: round(earnedWages),
+
+        esi,
+
+        employerEsi
+
+    };
 }
 
 // ==========================================
-// AUTOMATIC PAYROLL CALCULATION
+// ANNUAL INCOME TAX ESTIMATION
+// NEW TAX REGIME
+// ==========================================
+
+function calculateAnnualTax(taxableIncome) {
+
+    const slabs = [
+
+        {
+            min: 0,
+            max: 400000,
+            rate: 0
+        },
+
+        {
+            min: 400000,
+            max: 800000,
+            rate: 0.05
+        },
+
+        {
+            min: 800000,
+            max: 1200000,
+            rate: 0.10
+        },
+
+        {
+            min: 1200000,
+            max: 1600000,
+            rate: 0.15
+        },
+
+        {
+            min: 1600000,
+            max: 2000000,
+            rate: 0.20
+        },
+
+        {
+            min: 2000000,
+            max: 2400000,
+            rate: 0.25
+        },
+
+        {
+            min: 2400000,
+            max: Infinity,
+            rate: 0.30
+        }
+
+    ];
+
+    let tax = 0;
+
+    for (const slab of slabs) {
+
+        if (taxableIncome > slab.min) {
+
+            const taxableAmount = Math.max(
+
+                0,
+
+                Math.min(
+                    taxableIncome,
+                    slab.max
+                ) - slab.min
+
+            );
+
+            tax += taxableAmount * slab.rate;
+        }
+    }
+
+    return tax;
+}
+
+// ==========================================
+// TDS CALCULATION
+// ==========================================
+
+function calculateTDS(monthlySalary) {
+
+    // PROJECTED ANNUAL SALARY
+
+    const annualSalary = round(
+
+        monthlySalary * 12
+
+    );
+
+    // STANDARD DEDUCTION
+
+    const taxableIncome = Math.max(
+
+        0,
+
+        annualSalary -
+        SETTINGS.STANDARD_DEDUCTION
+
+    );
+
+    // ESTIMATED TAX REBATE
+    // Assumes eligible resident individual
+    // with normal salary income.
+
+    if (
+        taxableIncome <=
+        SETTINGS.TAX_REBATE_LIMIT
+    ) {
+
+        return {
+
+            annualSalary,
+
+            taxableIncome,
+
+            annualTax: 0,
+
+            tds: 0
+
+        };
+    }
+
+    let tax = calculateAnnualTax(
+        taxableIncome
+    );
+
+    // MARGINAL RELIEF NEAR REBATE LIMIT
+
+    tax = Math.min(
+
+        tax,
+
+        taxableIncome -
+        SETTINGS.TAX_REBATE_LIMIT
+
+    );
+
+    // ESTIMATED SURCHARGE
+
+    let surchargeRate = 0;
+
+    if (taxableIncome > 20000000) {
+
+        surchargeRate = 0.25;
+
+    } else if (taxableIncome > 10000000) {
+
+        surchargeRate = 0.15;
+
+    } else if (taxableIncome > 5000000) {
+
+        surchargeRate = 0.10;
+    }
+
+    const surcharge = tax * surchargeRate;
+
+    // HEALTH AND EDUCATION CESS
+
+    const cess =
+
+        (tax + surcharge) *
+        SETTINGS.CESS_RATE;
+
+    // TOTAL ANNUAL TAX
+
+    const annualTax = round(
+
+        tax + surcharge + cess
+
+    );
+
+    // ESTIMATED MONTHLY TDS
+
+    const tds = round(
+
+        annualTax / 12
+
+    );
+
+    return {
+
+        annualSalary,
+
+        taxableIncome,
+
+        annualTax,
+
+        tds
+
+    };
+}
+
+// ==========================================
+// MAIN STATUTORY CALCULATOR
 // ==========================================
 
 async function calculateStatutory({
 
-    empId,
-
-    month,
+    salary,
 
     base,
 
@@ -102,295 +426,148 @@ async function calculateStatutory({
 
     overtime = 0,
 
-    excludeId
+    payableDays = 0
 
 }) {
 
-    // ==========================
-    // VALIDATE INPUT
-    // ==========================
+    // VALIDATE INPUT VALUES
 
-    if (
-        typeof empId !== "string" ||
-        !empId.trim()
-    ) {
-        fail("Employee ID is required");
-    }
+    const monthlySalary = validateAmount(
 
-    if (
-        typeof month !== "string" ||
-        !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)
-    ) {
-        fail("Invalid payroll month");
-    }
+        salary,
 
-    if (
-        ![base, food, stay, overtime].every(
-            n => Number.isFinite(n) && n >= 0
-        )
-    ) {
-        fail("Invalid earned wages");
-    }
-
-    empId = empId.trim();
-
-    // ==========================
-    // GET LATEST CONFIGURATION
-    // ==========================
-
-    const config = await getEmployeeConfig(
-        empId,
-        month
-    );
-
-    // ======================================
-    // PF ELIGIBLE WAGES
-    // ======================================
-
-    const pfWages = round(
-
-        base * config.pfBaseFraction +
-
-        (config.pfFood ? food : 0) +
-
-        (config.pfStay ? stay : 0)
+        "Monthly salary"
 
     );
 
-    // APPLY APPROVED PF CEILING
+    const earnedBaseSalary = validateAmount(
 
-    const pfBase =
-        config.pfWageCeiling > 0
+        base,
 
-            ? Math.min(
-                pfWages,
-                config.pfWageCeiling
-            )
-
-            : pfWages;
-
-    // ======================================
-    // EMPLOYEE PF
-    // ======================================
-
-    const pf = config.pfApplicable
-
-        ? Math.round(
-
-            pfBase *
-            config.pfEmployeeRate
-
-        )
-
-        : 0;
-
-    // ======================================
-    // EMPLOYER PF
-    // ======================================
-
-    const employerPf = config.pfApplicable
-
-        ? Math.round(
-
-            pfBase *
-            config.pfEmployerRate
-
-        )
-
-        : 0;
-
-    // ======================================
-    // ESI ELIGIBLE WAGES
-    // ======================================
-
-    const esiWages = round(
-
-        base * config.esiBaseFraction +
-
-        (config.esiFood ? food : 0) +
-
-        (config.esiStay ? stay : 0) +
-
-        overtime
+        "Earned salary"
 
     );
 
-    // ======================================
-    // EMPLOYEE ESI
-    // ======================================
+    const foodAmount = validateAmount(
 
-    const esi =
+        food,
 
-        config.esiApplicable &&
-        !config.esiEmployeeExempt
+        "Food allowance"
 
-            ? Math.ceil(
+    );
 
-                esiWages *
-                config.esiEmployeeRate
+    const stayAmount = validateAmount(
 
-            )
+        stay,
 
-            : 0;
+        "Stay allowance"
 
-    // ======================================
-    // EMPLOYER ESI
-    // ======================================
+    );
 
-    const employerEsi = config.esiApplicable
+    const overtimeAmount = validateAmount(
 
-        ? Math.ceil(
+        overtime,
 
-            esiWages *
-            config.esiEmployerRate
+        "Overtime amount"
 
-        )
+    );
 
-        : 0;
+    const paidDays = validateAmount(
 
-    // ======================================
-    // TDS FINANCIAL YEAR
-    // ======================================
+        payableDays,
 
-    const {
+        "Payable days"
 
-        financialYear,
+    );
 
-        financialYearStart,
+    if (monthlySalary <= 0) {
 
-        remainingMonths
+        const error = new Error(
 
-    } = getFinancialYear(month);
-
-    // SUPPORT EXISTING CONFIGURATION RECORDS
-
-    const configuredFinancialYear =
-
-        config.taxFinancialYear ||
-
-        getFinancialYear(
-            config.month
-        ).financialYear;
-
-    // PREVENT OLD TAX LIABILITY REUSE
-
-    if (
-        configuredFinancialYear !== financialYear
-    ) {
-
-        fail(
-
-            `Annual tax setup required for financial year ${financialYear}`
+            "Monthly salary must be greater than zero"
 
         );
+
+        error.status = 400;
+
+        throw error;
     }
 
-    // ======================================
-    // PREVIOUS TDS RECORDS
-    // ======================================
+    // EARNED GROSS SALARY
 
-    const filter = {
+    const grossSalary = round(
 
-        empId,
+        earnedBaseSalary +
 
-        month: {
+        foodAmount +
 
-            $gte: financialYearStart,
+        stayAmount +
 
-            $lt: month
-
-        }
-
-    };
-
-    if (excludeId) {
-
-        filter._id = {
-
-            $ne: excludeId
-
-        };
-    }
-
-    const previousPayrolls = await Payroll
-
-        .find(filter)
-
-        .select("tds")
-
-        .lean();
-
-    // ======================================
-    // ALREADY DEDUCTED TDS
-    // ======================================
-
-    const alreadyDeductedTds = round(
-
-        previousPayrolls.reduce(
-
-            (sum, payroll) =>
-
-                sum + Number(payroll.tds || 0),
-
-            Number(config.priorExternalTds || 0)
-
-        )
+        overtimeAmount
 
     );
 
-    // ======================================
-    // REMAINING ANNUAL TAX
-    // ======================================
+    // AUTOMATIC PF
 
-    const remainingTax = Math.max(
+    const pfResult = calculatePF(
 
-        0,
-
-        Number(config.annualTaxLiability) -
-
-        alreadyDeductedTds
+        earnedBaseSalary
 
     );
 
-    // ======================================
-    // MONTHLY TDS
-    // ======================================
+    // AUTOMATIC ESI
 
-    const tds = round(
+    const esiResult = calculateESI({
 
-        remainingTax / remainingMonths
+        monthlySalary,
+
+        earnedWages: grossSalary,
+
+        payableDays: paidDays
+
+    });
+
+    // AUTOMATIC TDS
+
+    const tdsResult = calculateTDS(
+
+        monthlySalary
 
     );
 
-    // ======================================
-    // RETURN CALCULATED VALUES
-    // ======================================
+    // RETURN ALL CALCULATED VALUES
 
     return {
 
-        pf,
+        pf: pfResult.pf,
 
-        esi,
+        esi: esiResult.esi,
 
-        tds,
+        tds: tdsResult.tds,
 
-        employerPf,
+        employerPf: pfResult.employerPf,
 
-        employerEsi,
+        employerEsi: esiResult.employerEsi,
 
-        pfWages,
+        pfWages: pfResult.pfWages,
 
-        esiWages
+        esiWages: esiResult.esiWages
 
     };
 }
 
 // ==========================================
-// EXPORT
+// EXPORT FUNCTIONS
 // ==========================================
 
 module.exports = {
 
-    calculateStatutory
+    calculateStatutory,
+
+    calculatePF,
+
+    calculateESI,
+
+    calculateTDS
 
 };
